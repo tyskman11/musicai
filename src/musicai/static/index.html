@@ -221,7 +221,7 @@ async function cancelJob(id){await act(async()=>{await api(`/api/jobs/${id}/canc
 async function retryJob(id){await act(async()=>{await api(`/api/jobs/${id}/retry`,'POST');render()})}
 async function prioJob(id){await act(async()=>{await api(`/api/jobs/${id}/prioritize`,'POST',{priority:20});toast('Job vorgezogen');render()})}
 async function moveJob(id,direction){await act(async()=>{await api(`/api/jobs/${id}/reorder`,'POST',{direction});toast(direction==='up'?'Job nach oben verschoben':'Job nach unten verschoben');render()})}
-async function clearJobs(){if(!confirm('Alle beendeten Jobs löschen? Laufende und wartende Jobs bleiben erhalten.'))return;await act(async()=>{const r=await api('/api/jobs/clear','POST',{statuses:['done','error','canceled','interrupted']});toast(r.deleted===1?'1 beendeter Job gelöscht.':`${r.deleted} beendete Jobs gelöscht.`);render()})}
+async function clearJobs(){await act(async()=>{const r=await api('/api/jobs/clear','POST',{statuses:['done','error','canceled','interrupted']});toast(r.deleted===1?'1 beendeter Job gelöscht.':`${r.deleted} beendete Jobs gelöscht.`);render()})}
 render();
 </script>
 </body>
