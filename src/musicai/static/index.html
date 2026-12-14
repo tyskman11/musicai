@@ -151,12 +151,12 @@ async studio(){
   if(!cs.length){$('#main').innerHTML='<div class="card mute">Noch kein analysierter Stil. Zuerst unter „Creators“ analysieren (und trainieren).</div>';return}
   for(const c of cs) if(!(c.slug in mix)) mix[c.slug]=0;
   if(!Object.values(mix).some(v=>v>0)) mix[cs[0].slug]=100;
-  $('#main').innerHTML=`<div class="card"><h2>Stil-Mix</h2><div class="small mute">Regler = Anteil des Stils. Gewichte werden normiert; 100 % auf einem Regler = reiner Stil.</div>
+  $('#main').innerHTML=`<div class="card"><h2>Stil-Mix</h2><div class="small mute">Anteile werden aus allen aktiven Reglern berechnet.</div><div class="row" style="margin:8px 0">${cs.map(c=>`<button class="btn sec" onclick="soloStyle('${c.slug}')">Nur ${esc(c.name)}</button>`).join('')}<button class="btn sec" onclick="soloStyle(null)">Basismodell</button></div>
   ${cs.map(c=>`<div class="mixrow"><div>${esc(c.name)} ${c.adapter?'<span class="pill ok">trainiert</span>':'<span class="pill warn">nur Profil</span>'}</div><input type="range" min="0" max="100" value="${mix[c.slug]}" oninput="setMix('${c.slug}',this.value)"><span id="mv_${c.slug}">${mix[c.slug]}</span></div>`).join('')}
   <div id="mixinfo" class="small mute" style="margin-top:8px"></div></div>
   <div class="card"><h2>Erzeugen</h2><div class="form"><label class="f wide">Beschreibung (englisch klappt am besten)<textarea id="gp" rows="2" placeholder="z. B. warm piano and soft strings, nostalgic"></textarea></label>
-  <label class="f">Länge (Sekunden)<input id="gs" type="number" value="60" min="5" max="1800"></label>
-  <label class="f">Stil-Stärke (0–2)<input id="gst" type="number" value="1" step="0.1" min="0" max="2"></label>
+  <label class="f">Länge (Sekunden; 30 empfohlen)<input id="gs" type="number" value="30" min="5" max="1800"></label>
+  <label class="f">Stil-Stärke (0,6–1,1 empfohlen)<input id="gst" type="number" value="0.9" step="0.1" min="0" max="1.25"></label>
   <label class="f">Seed (leer = zufällig)<input id="gseed" type="number"></label>
   <label class="f">Name<input id="gname"></label>
   <label class="f"><span>Tempo/Tonart aus dem Mix ergänzen</span><input id="guse" type="checkbox" checked></label>
@@ -164,7 +164,7 @@ async studio(){
   mixInfo()},
 async pieces(){
   const ps=await api('/api/pieces');
-  $('#main').innerHTML=ps.map(p=>`<div class="card"><div class="row"><h2 style="margin:0">${esc(p.name)}</h2><span class="pill ${p.status==='done'?'ok':p.status==='error'?'err':'warn'}">${p.status}</span><span class="small mute">${Object.entries(p.params.styles||{}).map(([k,v])=>`${esc(k)} ${Math.round(v*100)} %`).join(' + ')||'Basismodell'} · ${p.params.seconds} s</span>
+  $('#main').innerHTML=(ps.length?`<div class="row" style="margin-bottom:10px"><button class="dng btn" onclick="clearPieces()">Alle Stücke löschen (${ps.length})</button><span class="small mute">Löscht auch WAV/MP3-Ausgaben. Laufende Renders müssen zuerst abgebrochen werden.</span></div>`:'')+ps.map(p=>`<div class="card"><div class="row"><h2 style="margin:0">${esc(p.name)}</h2><span class="pill ${p.status==='done'?'ok':p.status==='error'?'err':'warn'}">${p.status}</span><span class="small mute">${Object.entries(p.params.styles||{}).map(([k,v])=>`${esc(k)} ${Math.round(v*100)} %`).join(' + ')||'Basismodell'} · ${p.params.seconds} s</span>
   <button class="dng btn" style="margin-left:auto" onclick="delPiece(${p.id})">Löschen</button></div><div class="small mute">${esc(p.params.prompt||'')}</div>
   ${p.status==='done'?`<audio controls preload="none" src="${appUrl('/media/piece/'+p.id+'.wav')}"></audio><a class="small" href="${appUrl('/media/piece/'+p.id+'.mp3')}" download>MP3</a> · <a class="small" href="${appUrl('/media/piece/'+p.id+'.wav')}" download>WAV</a>`:''}${p.error?`<div class="err small">${esc(p.error)}</div>`:''}</div>`).join('')||'<div class="card mute">Noch nichts erzeugt.</div>'},
 async jobs(){
@@ -173,9 +173,12 @@ async jobs(){
   const [js,dash]=await Promise.all([api('/api/jobs?limit=60'),api('/api/dashboard')]), open=window._open||null;
   const live=new Map(dash.jobs.map(j=>[j.id,j]));live.forEach((value,id)=>{const row=js.find(j=>j.id===id);if(row)Object.assign(row,value)});
   const typ=jobTimes(js), nerr=js.filter(j=>j.status==='error').length;
-  $('#main').innerHTML=jobSummaryHtml(js)+`<div class="row" style="margin-bottom:10px">${nerr?`<button class="btn" onclick="openDiagnose()" title="Gruppiert nur die fehlgeschlagenen Jobs und nennt Ursache und Gegenmaßnahme">Fehler analysieren (${nerr})</button>`:''}<button class="btn sec" onclick="clearJobs()">Beendete löschen</button></div>`+js.map(j=>`<div class="card"><div class="row"><b>#${j.id}</b> ${esc(j.title)} <span class="pill ${j.status==='done'?'ok':j.status==='error'?'err':'warn'}">${j.status}</span>
-  <span style="margin-left:auto" class="row"><button class="btn sec" onclick="showJob(${j.id})">Log</button>${['running','queued'].includes(j.status)?`<button class="dng btn" onclick="cancelJob(${j.id})">Abbrechen</button>`:`<button class="btn sec" onclick="retryJob(${j.id})">Wiederholen</button>`}</span></div>
-  <div class="bar" style="margin-top:8px"><i style="width:${Math.round((j.progress||0)*100)}%"></i></div>${jobProgressHtml(j,typ)}${j.current?`<div class="small mute job-current" style="margin-top:4px">${esc(fmtCurrent(j.current))}</div>`:''}<div id="jl${j.id}"></div></div>`).join('')||'<div class="card mute">Keine Jobs.</div>';
+  const queueSort=(a,b)=>({running:0,queued:1}[a.status]??2)-({running:0,queued:1}[b.status]??2)||((b.priority||0)-(a.priority||0))||a.id-b.id;
+  const ordered=[...js].sort(queueSort), queued=ordered.filter(j=>j.status==='queued'), active=ordered.filter(j=>['running','queued'].includes(j.status)), qnum=new Map(active.map((j,i)=>[j.id,i+1]));
+  $('#main').innerHTML=jobSummaryHtml(ordered)+`<div class="row" style="margin-bottom:10px">${nerr?`<button class="btn" onclick="openDiagnose()" title="Gruppiert nur die fehlgeschlagenen Jobs und nennt Ursache und Gegenmaßnahme">Fehler analysieren (${nerr})</button>`:''}<button class="btn sec" onclick="clearJobs()">Beendete löschen</button><span class="small mute">Nr. 1 wird zuerst bearbeitet.</span></div>`+ordered.map(j=>{const pos=queued.findIndex(x=>x.id===j.id);return `<div class="card"><div class="row"><b>${qnum.has(j.id)?'Nr. '+qnum.get(j.id):'–'}</b> <span class="small mute">Job #${j.id}</span> ${esc(j.title)} <span class="pill ${j.status==='done'?'ok':j.status==='error'?'err':'warn'}">${j.status}</span>
+  <span style="margin-left:auto" class="row"><button class="btn sec" onclick="showJob(${j.id})">Log</button>${j.status==='queued'?`<button class="btn sec" title="Nach oben" ${pos<=0?'disabled':''} onclick="moveJob(${j.id},'up')">↑</button><button class="btn sec" title="Nach unten" ${pos<0||pos>=queued.length-1?'disabled':''} onclick="moveJob(${j.id},'down')">↓</button>${pos>0?`<button class="btn sec" title="Direkt nach dem aktuell laufenden Job" onclick="prioJob(${j.id})">Als Nächstes</button>`:''}`:''}${['running','queued'].includes(j.status)?`<button class="dng btn" onclick="cancelJob(${j.id})">Abbrechen</button>`:`<button class="btn sec" onclick="retryJob(${j.id})">Wiederholen</button>`}</span></div>
+  <div class="bar" style="margin-top:8px"><i style="width:${Math.round((j.progress||0)*100)}%"></i></div>${jobProgressHtml(j,typ)}${j.current?`<div class="small mute job-current" style="margin-top:4px">${esc(fmtCurrent(j.current))}</div>`:''}<div id="jl${j.id}"></div></div>`
+  }) .join('')||'<div class="card mute">Keine Jobs.</div>';
   if(open) showJob(open,true)}
 };
 async function envCheck(){$('#env').innerHTML='<span class="mute small">prüfe … (lädt torch, kann beim ersten Mal dauern)</span>';await act(async()=>{const d=await api('/api/doctor');window._env=`<table>${Object.entries(d).map(([k,v])=>`<tr><td>${esc(k)}</td><td class="${v?'ok':'err'}">${v===true?'OK':v?esc(v):'FEHLT'}</td></tr>`).join('')}</table>`;$('#env').innerHTML=window._env})}
@@ -198,14 +201,27 @@ async function showCreator(id){const el=$('#cd'+id);if(el.innerHTML){el.innerHTM
   el.innerHTML=`<h3>Stil-Profil</h3>${p.caption?`<div><b>${esc(p.caption)}</b></div><div class="small mute">Tempo ${p.bpm} BPM (${p.bpm_min}–${p.bpm_max}) · Tonarten ${Object.entries(p.keys).slice(0,4).map(([k,v])=>`${k} ${Math.round(v*100)} %`).join(', ')} · Helligkeit ${Math.round(p.centroid_hz)} Hz · Dynamik ${p.dynamic_range_db} dB · Onsets ${p.onset_rate}/s</div>`:'<div class="mute">Noch kein Profil.</div>'}
   <h3>Titel</h3><table><tr><th>Titel</th><th>Dauer</th><th>BPM</th><th>Tonart</th><th></th></tr>${t.slice(0,200).map(x=>`<tr><td>${esc(x.title)}</td><td>${fmtT(x.duration)}</td><td>${x.bpm??'–'}</td><td>${x.key??'–'}</td><td class="${x.error?'err':''}">${esc(x.error||'')}</td></tr>`).join('')}</table>`})}
 function setMix(slug,v){mix[slug]=+v;$('#mv_'+slug).textContent=v;clearTimeout(window._mi);window._mi=setTimeout(mixInfo,250)}
+function soloStyle(slug){
+  for(const key of Object.keys(mix)) mix[key]=key===slug?100:0;
+  document.querySelectorAll('.mixrow').forEach(row=>{
+    const input=row.querySelector('input'), label=row.querySelector('[id^="mv_"]');
+    const key=label.id.slice(3);
+    input.value=mix[key]||0;
+    label.textContent=mix[key]||0;
+  });
+  mixInfo();
+}
 async function mixInfo(){const st=Object.fromEntries(Object.entries(mix).filter(([,v])=>v>0));const el=$('#mixinfo');if(!el)return;if(!Object.keys(st).length){el.textContent='Mindestens ein Regler > 0.';return}
-  try{const m=await api('/api/mix','POST',{styles:st});el.innerHTML=`Gemischtes Profil: <b>${esc(m.profile?.caption||'–')}</b>${m.warnings.map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`}catch(e){el.textContent=e.message}}
+  try{const m=await api('/api/mix','POST',{styles:st});el.innerHTML=`<div>${Object.entries(m.weights).map(([slug,w])=>esc(slug)+' '+Math.round(w*100)+' %').join(' · ')}</div>Gemischtes Profil: <b>${esc(m.profile?.caption||'–')}</b>${m.warnings.map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`}catch(e){el.textContent=e.message}}
 async function gen(){const st=Object.fromEntries(Object.entries(mix).filter(([,v])=>v>0));await act(async()=>{await api('/api/pieces','POST',{styles:st,prompt:$('#gp').value,seconds:+$('#gs').value,strength:+$('#gst').value,seed:$('#gseed').value,name:$('#gname').value,use_profile:$('#guse').checked});toast('Erzeugung gestartet');go('jobs')})}
 async function delPiece(id){if(!confirm('Stück löschen?'))return;await act(async()=>{await api('/api/pieces/'+id,'DELETE');render()})}
+async function clearPieces(){if(!confirm('Alle erzeugten Stücke samt WAV/MP3-Dateien löschen?'))return;await act(async()=>{const r=await api('/api/pieces/clear','POST');toast(r.deleted+' Stück(e) gelöscht');render()})}
 async function showJob(id,keep){const el=$('#jl'+id);if(!el)return;if(el.innerHTML&&!keep){el.innerHTML='';window._open=null;return}const j=await api('/api/jobs/'+id);window._open=id;el.innerHTML=`<pre>${esc(j.log)}</pre>`;const p=el.querySelector('pre');p.scrollTop=p.scrollHeight}
 async function cancelJob(id){await act(async()=>{await api(`/api/jobs/${id}/cancel`,'POST');render()})}
 async function retryJob(id){await act(async()=>{await api(`/api/jobs/${id}/retry`,'POST');render()})}
-async function clearJobs(){await act(async()=>{await api('/api/jobs/clear','POST',{statuses:['done','error','canceled','interrupted']});render()})}
+async function prioJob(id){await act(async()=>{await api(`/api/jobs/${id}/prioritize`,'POST',{priority:20});toast('Job vorgezogen');render()})}
+async function moveJob(id,direction){await act(async()=>{await api(`/api/jobs/${id}/reorder`,'POST',{direction});toast(direction==='up'?'Job nach oben verschoben':'Job nach unten verschoben');render()})}
+async function clearJobs(){if(!confirm('Alle beendeten Jobs löschen? Laufende und wartende Jobs bleiben erhalten.'))return;await act(async()=>{await api('/api/jobs/clear','POST',{statuses:['done','error','canceled','interrupted']});render()})}
 render();
 </script>
 </body>

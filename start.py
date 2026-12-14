@@ -6,9 +6,9 @@
     python start.py <befehl>     # beliebiger CLI-Befehl (analyze, train, generate, ...)
 
 Dieses Skript nutzt ausschliesslich die Standardbibliothek, laeuft also mit jedem Python 3.10+.
-Reihenfolge der Interpreter: ./.venv, ../SeriesAI/.venv (teilt dessen Pakete) - nie ein globaler Python.
+Reihenfolge der Interpreter: ausschliesslich ./.venv - nie ein globaler Python oder eine Umgebung eines anderen Projekts.
 Gibt es keinen vollstaendigen, wird ./.venv ohne Rueckfrage erzeugt und aus requirements.txt (+ requirements-full.txt) befuellt;
-ffmpeg wird bei Bedarf nach ./runtime/ffmpeg geladen (oder von ../ASMRAI/runtime/ffmpeg uebernommen). Caches/Temp liegen in ./runtime.
+ffmpeg wird bei Bedarf ausschliesslich nach ./runtime/ffmpeg geladen. Caches/Temp liegen in ./runtime.
 """
 from __future__ import annotations
 
@@ -59,13 +59,13 @@ for _name, _sub in (("HF_HOME", "huggingface"), ("TORCH_HOME", "torch"), ("XDG_C
     os.environ[_name] = str(_LOCAL / _sub)
 
 
-# ---- portabler Python (python-build-standalone): liegt im Projekt bzw. im gemeinsamen runtime-Ordner, nie in einer globalen Installation ----
+# ---- portabler Python (python-build-standalone): liegt ausschliesslich im Projekt ----
 PORTABLE_PY_MINOR = "3.11"      # 3.10-3.12 haben fuer alle KI-Pakete (torch, coqui-tts ...) Wheels
 
 
 def portable_python() -> Path | None:
     exe = "python.exe" if os.name == "nt" else "bin/python3"
-    for base in (ROOT / "runtime" / "python", ROOT.parent.parent / "runtime" / "python"):   # projekteigen, sonst gemeinsam im Pool-Ordner
+    for base in (ROOT / "runtime" / "python",):
         if (base / exe).exists() and (base / ".install_complete").exists(): return base / exe   # Marker: nur vollstaendig entpackte Installationen
     return None
 
@@ -76,7 +76,7 @@ def ensure_portable_python() -> Path | None:
     found = portable_python()
     if found: return found
     platform_tag = "x86_64-pc-windows-msvc" if os.name == "nt" else ("aarch64-apple-darwin" if sys.platform == "darwin" else "x86_64-unknown-linux-gnu")
-    target = ROOT.parent.parent / "runtime" / "python" if ROOT.parent.name == "projects" else ROOT / "runtime" / "python"
+    target = ROOT / "runtime" / "python"
     try:
         request = urllib.request.Request("https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest", headers={"User-Agent": "portable-python"})
         with urllib.request.urlopen(request, timeout=30) as response: release = json.load(response)
@@ -139,7 +139,8 @@ def has_modules(python: str, modules: tuple[str, ...]) -> bool:
 
 
 def candidates() -> list[Path]:
-    return [ROOT / ".venv" / EXE, (ROOT / ".." / "SeriesAI" / ".venv" / EXE).resolve()]      # nie ein globaler Python mit globalen Paketen
+    """Nur die von MusicAI selbst verwaltete virtuelle Umgebung verwenden."""
+    return [ROOT / ".venv" / EXE]
 
 
 def find_python(modules: tuple[str, ...] = CORE) -> str | None:
@@ -206,20 +207,33 @@ def download(url: str, dest: Path) -> None:
                 print(f"  {dest.name}: {done / 1e6:.0f} / {total / 1e6:.0f} MB ({done / total * 100 if total else 0:.0f} %)  {speed / 1e6:.1f} MB/s  ETA {eta}", flush=True)
 
 
+def verify_sha256(archive: Path, checksum_url: str) -> None:
+    """Prueft einen Download gegen die veroeffentlichte SHA-256-Summe; bei Abweichung oder fehlender Summe wird nichts entpackt."""
+    import hashlib
+    try:
+        with urllib.request.urlopen(checksum_url, timeout=30) as response: expected = response.read().decode("ascii", "replace").split()[0].strip().lower()
+    except Exception as error:  # noqa: BLE001
+        archive.unlink(missing_ok=True); raise SystemExit(f"Pruefsumme fuer {archive.name} nicht abrufbar ({error}); Download verworfen.")
+    sha = hashlib.sha256()
+    with open(archive, "rb") as handle:
+        while chunk := handle.read(1 << 20): sha.update(chunk)
+    if sha.hexdigest() != expected:
+        archive.unlink(missing_ok=True); raise SystemExit(f"SHA-256 von {archive.name} stimmt nicht ({sha.hexdigest()[:12]} statt {expected[:12]}); Download verworfen.")
+    print(f"  {archive.name}: SHA-256 geprueft.", flush=True)
+
+
 def ensure_ffmpeg() -> None:
-    """ffmpeg/ffprobe muessen im Projekt liegen (runtime/ffmpeg/bin). Quelle: Nachbarprojekt ASMRAI (Kopie) oder Download (Windows)."""
+    """ffmpeg/ffprobe liegen ausschliesslich im Projekt (runtime/ffmpeg/bin)."""
     target = ROOT / "runtime" / "ffmpeg"; exe = target / "bin" / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     if exe.exists(): return
     if os.name != "nt":
         if shutil.which("ffmpeg"): return
         raise SystemExit("ffmpeg fehlt. Bitte ffmpeg installieren oder nach runtime/ffmpeg/bin legen.")
-    neighbour = (ROOT / ".." / "ASMRAI" / "runtime" / "ffmpeg").resolve()
-    if (neighbour / "bin" / "ffmpeg.exe").exists():
-        print(f"ffmpeg wird aus {neighbour} nach {target} kopiert ...", flush=True)
-        shutil.copytree(neighbour, target, dirs_exist_ok=True); return
     print(f"ffmpeg wird nach {target} geladen ({FFMPEG_URL}) ...", flush=True)
     archive = _LOCAL / "tmp" / "ffmpeg.zip"
+    archive.parent.mkdir(parents=True, exist_ok=True)
     download(FFMPEG_URL, archive)
+    verify_sha256(archive, FFMPEG_URL + ".sha256")
     with zipfile.ZipFile(archive) as zf:
         top = zf.namelist()[0].split("/")[0]
         zf.extractall(_LOCAL / "tmp")

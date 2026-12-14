@@ -44,14 +44,21 @@ class Database:
 
     def rebase_paths(self, root: Path) -> int:
         """Absolute Pfade aus einem frueheren Speicherort des Projekts auf den aktuellen Projektordner umschreiben (Projekt ist verschiebbar)."""
-        pattern = re.compile(r"^(?:[A-Za-z]:|\\\\|/)[^\r\n]*?[\\/]" + re.escape(root.name) + r"[\\/](.+)$")
         changed = 0
         with self._lock, self.connect() as conn:
             for table, column in self.PATH_COLUMNS:
                 for row in conn.execute(f"SELECT rowid AS rid, {column} AS value FROM {table} WHERE {column} IS NOT NULL").fetchall():
-                    match = pattern.match(row["value"])
-                    if not match: continue
-                    new = str(root.joinpath(*re.split(r"[\\/]", match.group(1))))
+                    value = str(row["value"])
+                    if not re.match(r"^(?:[A-Za-z]:|\\\\|/)", value): continue
+                    parts = [part for part in re.split(r"[\\/]+", value) if part not in ("", ".")]
+                    # Ein Access-Proxy kann schon im URL-Praefix "musicai"
+                    # enthalten. Entscheidend ist das letzte echte
+                    # Projektverzeichnis vor input/, data/ oder models/.
+                    indexes = [i for i, part in enumerate(parts) if part.casefold() == root.name.casefold()]
+                    if not indexes: continue
+                    index = indexes[-1]
+                    if index >= len(parts) - 1: continue
+                    new = str(root.joinpath(*parts[index + 1:]))
                     if new == row["value"]: continue
                     try: conn.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?", (new, row["rid"])); changed += 1
                     except sqlite3.IntegrityError: pass

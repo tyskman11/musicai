@@ -19,17 +19,26 @@ def require_ai() -> None:
 def pick_device(config: Config) -> str:
     import torch
     wanted = str(config.get("music", "device", "auto"))
-    if wanted != "auto": return wanted
-    return "cuda" if torch.cuda.is_available() else "cpu"
+    if wanted == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    requested = torch.device(wanted)
+    if requested.type == "cuda":
+        if not torch.cuda.is_available() or (
+            requested.index is not None and requested.index >= torch.cuda.device_count()
+        ):
+            return "cpu"
+    return wanted
 
 
-def quant_mode(config: Config) -> str:
+def quant_mode(config: Config, device: str | None = None) -> str:
     """none | 8bit | 4bit. auto: 4bit bei large/medium auf der GPU (die fp32-Gewichte von large passen nicht in 6 GB VRAM)."""
-    import torch
+    device = device or pick_device(config)
+    if not device.startswith("cuda"):
+        return "none"
     mode = str(config.get("music", "quantize", "auto")).lower()
     if mode != "auto": return mode if mode in ("none", "8bit", "4bit") else "none"
     big = any(w in str(config.get("music", "base_model", "")).lower() for w in ("large", "medium"))
-    return "4bit" if big and pick_device(config).startswith("cuda") else "none"
+    return "4bit" if big else "none"
 
 
 def check_load_environment(config: Config, device: str | None = None) -> None:
@@ -41,9 +50,7 @@ def check_load_environment(config: Config, device: str | None = None) -> None:
     """
     require_ai()
     device = device or pick_device(config)
-    mode = quant_mode(config)
-    if mode != "none" and not device.startswith("cuda"):
-        raise RuntimeError("Quantisierung braucht eine NVIDIA-GPU. music.quantize: none setzen oder ein kleineres Modell waehlen.")
+    mode = quant_mode(config, device)
     if mode != "none" and importlib.util.find_spec("bitsandbytes") is None:
         raise RuntimeError("bitsandbytes fehlt fuer die konfigurierte 4/8-Bit-Quantisierung. 'python start.py setup --yes' richtet eine eigene MusicAI-Umgebung mit diesem Paket ein.")
 
@@ -57,7 +64,7 @@ def load_base(config: Config, device: str | None = None) -> tuple[Any, Any]:
     name = str(config.get("music", "base_model", "facebook/musicgen-small")); cache = str(config.cache)
     os.environ.setdefault("HF_HOME", cache)
     local_only = not bool(config.get("music", "allow_download", True))
-    device = device or pick_device(config); mode = quant_mode(config)
+    device = device or pick_device(config); mode = quant_mode(config, device)
     processor = AutoProcessor.from_pretrained(name, cache_dir=cache, local_files_only=local_only)
     kwargs = dict(cache_dir=cache, local_files_only=local_only)
     if mode == "none":

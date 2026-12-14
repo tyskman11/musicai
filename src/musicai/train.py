@@ -15,7 +15,7 @@ from .config import Config
 from .db import Database
 from .jobs import Cancelled, JobContext
 from .musicgen import check_load_environment, delay_labels, encode_audio, load_base, pick_device, require_ai
-from .profile import caption
+from .profile import canonical_bpm, caption, dominant_bpm
 
 tlog = logging.getLogger("musicai.training")
 
@@ -28,8 +28,14 @@ def collect_clips(ctx: JobContext, db: Database, config: Config, creator_id: int
     """Ausschnitte (Audio 32 kHz mono + Caption) gleichmaessig ueber alle analysierten Titel verteilt."""
     sr = int(config.get("music", "sample_rate", 32000)); clip = float(config.get("training", "clip_seconds", 20))
     per_track = int(config.get("training", "clips_per_track", 6)); max_clips = int(config.get("training", "max_clips", 400))
-    rows = db.query("SELECT id,title,path,duration FROM tracks WHERE creator_id=? AND features IS NOT NULL AND (duration IS NULL OR duration>=?) ORDER BY id", (creator_id, clip + 2))
+    rows = db.query("SELECT id,title,path,duration,features FROM tracks WHERE creator_id=? AND features IS NOT NULL AND (duration IS NULL OR duration>=?) ORDER BY id", (creator_id, clip + 2))
     if not rows: raise ValueError(f"Keine analysierten Titel mit mindestens {clip + 2:.0f} s - zuerst die Analyse starten.")
+    tempo_anchor = dominant_bpm([(json.loads(row["features"])["bpm"], float(row.get("duration") or 1.0)) for row in rows if json.loads(row["features"]).get("bpm", 0) > 0])
+    if bool(config.get("training", "dominant_tempo_only", True)) and tempo_anchor:
+        original = len(rows)
+        rows = [row for row in rows if abs(np.log(max(canonical_bpm(json.loads(row["features"])["bpm"], tempo_anchor), 1e-6) / tempo_anchor)) <= 0.12]
+        ctx.log(f"Dominante Tempo-Familie: {tempo_anchor:.0f} BPM – {len(rows)}/{original} Titel fuer einen fokussierten Stil verwendet.")
+        if not rows: raise ValueError("Der dominante Tempo-Filter hat keine geeigneten Titel gefunden. training.dominant_tempo_only auf false setzen, um alle Titel zu verwenden.")
     rng = random.Random(7); clips: list[tuple[np.ndarray, str]] = []
     budget = max(1, min(per_track, max_clips // len(rows) or 1))
     for i, row in enumerate(rows, 1):
@@ -41,7 +47,9 @@ def collect_clips(ctx: JobContext, db: Database, config: Config, creator_id: int
             try:
                 audio = media.decode(config, row["path"], sr, start=float(start) + rng.uniform(-1.5, 1.5) * (duration > clip + 12), seconds=clip)
                 if len(audio) < sr * clip * 0.95 or float(np.abs(audio).max()) < 1e-3: continue
-                clips.append((audio[: int(sr * clip)], caption(analysis.analyze(audio, sr))))
+                features = analysis.analyze(audio, sr)
+                features["bpm"] = canonical_bpm(features.get("bpm", 0), tempo_anchor)
+                clips.append((audio[: int(sr * clip)], caption(features)))
             except Exception as error:  # noqa: BLE001 - ein defekter Ausschnitt stoppt das Training nicht
                 ctx.log(f"  Ausschnitt uebersprungen ({row['title']}): {error}", logging.WARNING)
     rng.shuffle(clips)
@@ -52,7 +60,9 @@ def cache_key(db: Database, config: Config, creator_id: int) -> str:
     """Aendert sich, sobald Titel, Analyse oder Ausschnitt-Einstellungen anders sind - dann wird neu gesammelt."""
     import hashlib
     tracks = db.query("SELECT id,size,mtime FROM tracks WHERE creator_id=? AND features IS NOT NULL ORDER BY id", (creator_id,))
-    parts = [[config.get("training", k) for k in ("clip_seconds", "clips_per_track", "max_clips")], [(t["id"], t["size"], t["mtime"]) for t in tracks]]
+    # Die Caption-Version gehoert in den Cache-Key: korrigierte Tempo-Familien
+    # duerfen nicht alte, widerspruechliche Trainingsbeschreibungen wiederverwenden.
+    parts = [[3, *[config.get("training", k) for k in ("clip_seconds", "clips_per_track", "max_clips", "dominant_tempo_only")]], [(t["id"], t["size"], t["mtime"]) for t in tracks]]
     return hashlib.sha1(json.dumps(parts, default=str).encode()).hexdigest()
 
 

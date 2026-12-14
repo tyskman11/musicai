@@ -12,7 +12,7 @@ PATTERNS = [
     (r"decoder_start_token_id", "MusicGen-Konfiguration unvollstaendig",
      "Die Transformers-/MusicGen-Konfiguration passt nicht zum Trainingspfad. MusicAI auf den aktuellen Stand bringen und den Job neu starten."),
     (r"out of memory|OutOfMemory|CUDA error|CUBLAS|CUDNN", "GPU-Speicher voll",
-     "Zu wenig VRAM. ComfyUI/Whisper/XTTS der anderen Projekte beenden, kleinere Ausschnitte/Batches waehlen oder auf CPU ausweichen."),
+     "Zu wenig VRAM. Andere GPU-Programme beenden, kleinere Ausschnitte/Batches waehlen oder auf CPU ausweichen."),
     (r"No module named|ModuleNotFoundError|ImportError", "Python-Paket fehlt",
      "`python start.py setup` ausfuehren: installiert die fehlenden Pakete in die projekteigene .venv."),
     (r"ffmpeg|ffprobe|moov atom|Invalid data found|Invalid argument", "ffmpeg/Mediendatei",
@@ -22,7 +22,7 @@ PATTERNS = [
     (r"FileNotFoundError|No such file|WinError 2\b|WinError 3\b|nicht gefunden|nicht lokal vorhanden", "Datei, Ordner oder Modell fehlt",
      "Die Quelle wurde verschoben/geloescht, liegt auf einem nicht erreichbaren Laufwerk, oder das Modell ist nicht heruntergeladen."),
     (r"Connection refused|WinError 10061|ConnectionError|URLError|timed out|Timeout|nicht erreichbar", "Dienst nicht erreichbar",
-     "ComfyUI bzw. der LLM-Server laeuft nicht oder antwortet zu langsam. Im Terminal von start.py pruefen und den Dienst starten."),
+     "Ein optionaler lokaler Dienst antwortet nicht oder zu langsam. Seine Adresse in config.yaml pruefen oder die integrierte Fehlerbeschreibung verwenden."),
     (r"Rechte|rights", "Rechte-Bestaetigung fehlt",
      "Fuer diesen Creator ist keine Rechte-Bestaetigung samt Grundlage gesetzt. Im Dashboard eintragen und erneut starten."),
     (r"database is locked|sqlite3", "Datenbank gesperrt",
@@ -65,7 +65,7 @@ def analyze(db, limit: int = 300) -> list[dict]:
 
 
 def explain(config, group: dict) -> str:
-    """Kurze Erklaerung durch das lokale LLM (llama-server aus SeriesAI/start.py); ohne LLM eine klare Meldung."""
+    """Kurze Erklaerung durch einen optional konfigurierten lokalen LLM-Dienst."""
     base = (config.get("llm", "base_url", None) or "http://127.0.0.1:11435").rstrip("/")
     prompt = ("Du hilfst bei der Fehlersuche in einer lokalen Python-Anwendung (Windows, Netzlaufwerk, ffmpeg, PyTorch). "
               "Erklaere auf Deutsch in hoechstens 6 Saetzen die wahrscheinliche Ursache und nenne konkrete naechste Schritte.\n\n"
@@ -76,4 +76,4 @@ def explain(config, group: dict) -> str:
         with urllib.request.urlopen(urllib.request.Request(base + "/v1/chat/completions", data=body, headers={"Content-Type": "application/json"}), timeout=120) as response:
             return json.loads(response.read())["choices"][0]["message"]["content"].strip()
     except Exception as error:  # noqa: BLE001 - LLM optional
-        return f"Das lokale LLM ist nicht erreichbar ({type(error).__name__}). Es wird von SeriesAI/start.py gestartet (Port 11435)."
+        return f"Das optionale lokale LLM ist nicht erreichbar ({type(error).__name__}). Bei Bedarf llm.base_url in config.yaml auf einen eigenen lokalen Dienst setzen."

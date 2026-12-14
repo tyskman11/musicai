@@ -105,6 +105,27 @@ def test_creator_folder_is_limited_to_nas_root(tmp_path):
         app.add_creator("Outside", str(tmp_path.parent))
     with pytest.raises(ValueError, match="Ungueltiger"):
         app.nas_folders("../")
+    with pytest.raises(ValueError, match="NAS"):      # "<nas>/../" darf die Begrenzung nicht umgehen
+        app.add_creator("Sneaky", str(tmp_path / "library" / ".." / ".."))
+
+
+def test_delete_piece_refused_while_render_job_active(tmp_path):
+    app = App(make_config(tmp_path))
+    pid = app.db.execute("INSERT INTO pieces(name,params,status,created,updated) VALUES('p','{}','running',0,0)")
+    app.db.execute("INSERT INTO jobs(kind,title,params,status,created) VALUES('render','r',?,'running',0)", (dumps({"piece_id": pid}),))
+    with pytest.raises(ValueError, match="erzeugt"): app.delete_piece(pid)
+    app.db.execute("UPDATE jobs SET status='done'")
+    app.delete_piece(pid)
+    assert app.db.one("SELECT id FROM pieces WHERE id=?", (pid,)) is None
+
+
+def test_default_nas_root_is_share_on_posix(monkeypatch):
+    import musicai.config as cfg
+    from pathlib import PurePosixPath
+    monkeypatch.setattr(cfg, "ROOT", PurePosixPath("/volume1/share/PROJEKTE/MusicAI"))
+    assert PurePosixPath(*cfg.Config({}).nas_root.parts).as_posix().endswith("volume1/share")
+    monkeypatch.setattr(cfg, "ROOT", PurePosixPath("/home/me/MusicAI"))
+    assert cfg.Config({}).nas_root.as_posix().endswith("home/me/MusicAI")      # nie das ganze Dateisystem
 
 
 def test_rights_gate_blocks_training(tmp_path):
@@ -125,16 +146,34 @@ def test_create_piece_and_resolve_styles(tmp_path):
     assert styles["weights"] == {"slow-dark": 0.75, "fast-bright": 0.25} and styles["adapters"] == [] and len(styles["warnings"]) == 2
     assert 70 < styles["profile"]["bpm"] < 105
     with pytest.raises(KeyError): resolve_styles(app.db, app.config, {"nope": 1})
+    empty = resolve_styles(app.db, app.config, {})      # Basismodell-Vergleich ohne Stil darf nicht abbrechen
+    assert empty == {"weights": {}, "adapters": [], "profile": None, "warnings": []}
+    assert resolve_styles(app.db, app.config, {"slow-dark": 0})["weights"] == {}
     piece = app.create_piece({"styles": {"slow-dark": 50, "fast-bright": 50}, "prompt": "piano", "seconds": 4})
     row = app.db.one("SELECT * FROM pieces WHERE id=?", (piece["id"],)); params = json.loads(row["params"])
     assert params["seconds"] == 5.0 and params["styles"] == {"slow-dark": 0.5, "fast-bright": 0.5}      # Mindestlaenge 5 s, normierte Gewichte
-    assert build_prompt("piano", styles["profile"], True).startswith("piano, ") and build_prompt("", None, True) == "instrumental music"
+    prompt = build_prompt("piano", styles["profile"], True)
+    assert prompt.startswith("piano, ") and "clean mix" in prompt
+    assert build_prompt("", None, True).startswith("original instrumental music")
+    loud = app.create_piece({"styles": {"slow-dark": 1}, "strength": 99})
+    assert json.loads(app.db.one("SELECT params FROM pieces WHERE id=?", (loud["id"],))["params"])["strength"] == 1.25
 
 
 def test_crossfade_join_length_and_continuity():
     acc = np.ones(1000, dtype=np.float32); new = np.ones(800, dtype=np.float32)
     out = crossfade_join(acc, new, overlap=300, fade=100)
     assert len(out) == len(acc) - 300 + len(new) and np.allclose(out, 1.0)
+
+
+@pytest.mark.parametrize("fade", [0, 1, 50, 100])
+def test_crossfade_preserves_timeline(fade):
+    # A changing signal catches using the start of the conditioning prefix
+    # instead of its end. Constant signals cannot expose that regression.
+    timeline = np.sin(np.arange(1500, dtype=np.float32) * 0.037)
+    acc = timeline[:1000]
+    continuation = timeline[700:]
+    joined = crossfade_join(acc, continuation, overlap=300, fade=fade)
+    assert np.allclose(joined, timeline, atol=1e-6)
 
 
 def test_app_analyze_real_audio(tmp_path):

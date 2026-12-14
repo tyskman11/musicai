@@ -88,7 +88,12 @@ class Config:
         dieser Freigabe begrenzen.
         """
         configured = self.path("paths", "nas_root", None)
-        return configured or Path(ROOT.anchor)
+        if configured: return configured
+        parts = ROOT.parts
+        # Unter Linux/Synology ist der Anker "/" - das waere das ganze Dateisystem. Dann nur die Freigabe (/volumeN/<share>).
+        if ROOT.anchor == "/":
+            return Path(*parts[:3]) if len(parts) > 3 and parts[1].startswith("volume") else ROOT
+        return Path(ROOT.anchor)
 
     def _sub(self, name: str) -> Path:
         path = self.data / name; path.mkdir(parents=True, exist_ok=True); return path

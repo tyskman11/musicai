@@ -6,6 +6,25 @@ MusicAI is a local system that learns the **style** of one or more creators whos
 
 ## Start
 
+### First local installation
+
+Clone the project, install Python 3.10–3.12, and start it from its own folder:
+
+```text
+git clone https://github.com/tyskman11/musicai.git
+cd musicai
+python start.py setup --core
+python start.py
+```
+
+The local Web UI opens at `http://127.0.0.1:8790`. `--core` installs the base application; run `python start.py setup` without that option to install the optional local ML stack.
+
+The clone contains source code and configuration only. It contains no creator media, training data, generated tracks, model weights, database files, credentials, or API keys. All source media, models, caches, and generated files stay on the user's own computer.
+
+### Optional local AI stack
+
+For analysis, training, and generation, choose local model files and hardware appropriate to the machine. A NVIDIA GPU is recommended for practical model training. The application remains local-first: downloading an optional model requires an explicit configuration choice and does not use the author's services or storage.
+
 ```text
 python start.py            # starts the Web UI on http://127.0.0.1:8790
 python start.py doctor     # checks the environment
@@ -15,7 +34,7 @@ python start.py version    # shows the installed version and change history
 
 The change history is in [CHANGELOG.md](CHANGELOG.md). Diagnostic events are written to `logs/diagnostics.log` alongside the regular logs.
 
-`start.py` uses only the Python standard library to bootstrap the project. It searches `.venv` first and then the sibling `../SeriesAI/.venv`; it never uses a global Python installation. If necessary, it creates a portable Python 3.11 environment and downloads FFmpeg into `runtime/`. Caches, temporary files, and the base model remain inside the project runtime directory.
+`start.py` uses only the Python standard library to bootstrap the project. It uses only MusicAI's own `.venv`, portable Python, FFmpeg, caches, temporary files, and base-model directory under `runtime/`; no neighbouring project is read or reused.
 
 ## Workflow
 
@@ -50,12 +69,15 @@ python start.py generate --style alice=70 --style bob=30 --prompt "soft piano" -
 - Small training sets mainly teach timbre, instrumentation, and tempo/key tendencies rather than complete song structure.
 - Feature extraction is an estimate and may be less reliable for ambient music, dense mixes, or frequent meter changes.
 - Style mixing is linear, so very different styles can produce softer or less distinct results.
-- Training and generation share local GPU capacity with related projects such as ComfyUI, Whisper, and XTTS.
+- Training and generation use only the GPU capacity available to MusicAI. Other programs on the computer can still contend for hardware resources, but MusicAI has no software dependency on them.
 
 ## Data and security
 
 - Source files are never modified. Removing a creator removes database records only; adapters require an explicit separate action.
 - The server binds to `127.0.0.1` and validates `Host` and `Origin` headers.
+- Linked creator folders must lie inside `paths.nas_root`. Without that setting, the default is the network share the project lives on (on Linux: `/volumeN/<share>`), never the whole file system. The API rejects oversized or malformed JSON.
+- The optional "explain with local LLM" action in the job diagnosis sends the end of a failed job's log only to `llm.base_url` (default `http://127.0.0.1:11435`), and only when you click it.
+- Setup verifies the SHA-256 checksum of downloaded portable Python and ffmpeg before unpacking them.
 - Paths in `config.yaml` are project-relative, so the project can be moved as a folder.
 
 ## Layout

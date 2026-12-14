@@ -75,7 +75,7 @@ class JobManager:
 
     def resume(self) -> list[int]:
         """Nach einem Neustart: laufende/wartende Jobs der alten Sitzung wieder einreihen (Analyse-Stufen sind fortsetzbar)."""
-        rows = self.db.query("SELECT id, kind FROM jobs WHERE status IN ('running','queued') ORDER BY id")
+        rows = self.db.query("SELECT id, kind FROM jobs WHERE status IN ('running','queued') ORDER BY status='running' DESC, id")
         resumed = []
         for row in rows:
             if row["kind"] not in self.handlers or row["id"] in self.contexts: continue
@@ -111,7 +111,9 @@ class JobManager:
             if kind not in self.queues:
                 self.queues[kind] = queue.PriorityQueue()
                 threading.Thread(target=self._worker, args=(kind,), daemon=True, name=f"job-{kind}").start()
-            self.queues[kind].put((-priority, next(self._seq), job_id))          # hoehere Prioritaet zuerst, gleiche: Reihenfolge des Eintreffens
+            # Der erwartete Prioritaetswert macht alte Queue-Eintraege nach
+            # einem Umordnen wirkungslos.
+            self.queues[kind].put((-priority, next(self._seq), job_id, priority))
 
     def submit(self, kind: str, title: str, params: dict | None = None, priority: int = 0) -> int:
         if kind not in self.handlers: raise ValueError(f"Unbekannte Job-Art: {kind}")
@@ -121,16 +123,45 @@ class JobManager:
         return job_id
 
     def prioritize(self, job_id: int, priority: int = 20) -> None:
-        """Einen wartenden Job vorziehen. Laeuft gerade ein Job derselben Art, pausiert er nach seinem aktuellen Schritt."""
-        row = self.db.one("SELECT kind,status FROM jobs WHERE id=?", (job_id,))
+        """Einen wartenden Job an den Anfang der sichtbaren Gesamt-Queue setzen."""
+        row = self.db.one("SELECT id,kind,status FROM jobs WHERE id=?", (job_id,))
         if not row: raise KeyError("Job nicht gefunden")
         if row["status"] != "queued": raise ValueError("Nur wartende Jobs lassen sich vorziehen.")
-        self.db.execute("UPDATE jobs SET priority=? WHERE id=?", (priority, job_id))
-        self._enqueue(row["kind"], job_id)           # zusaetzlicher Eintrag mit neuer Prioritaet; der alte wird beim Abholen uebersprungen
+        rows = self.db.query("SELECT id,kind FROM jobs WHERE status='queued' ORDER BY priority DESC, id")
+        rows = [item for item in rows if item["id"] == job_id] + [item for item in rows if item["id"] != job_id]
+        self._store_queue_order(rows)
+
+    def reorder(self, job_id: int, direction: str) -> list[int]:
+        """Verschiebt einen wartenden Job in der sichtbaren Gesamt-Queue."""
+        if direction not in {"up", "down"}: raise ValueError("Ungültige Richtung.")
+        row = self.db.one("SELECT id,status FROM jobs WHERE id=?", (job_id,))
+        if not row: raise KeyError("Job nicht gefunden")
+        if row["status"] != "queued": raise ValueError("Nur wartende Jobs lassen sich umsortieren.")
+        rows = self.db.query("SELECT id,kind FROM jobs WHERE status='queued' ORDER BY priority DESC, id")
+        ids = [item["id"] for item in rows]; index = ids.index(job_id)
+        target = index - 1 if direction == "up" else index + 1
+        if target < 0 or target >= len(ids): return ids
+        ids[index], ids[target] = ids[target], ids[index]
+        by_id = {item["id"]: item for item in rows}
+        self._store_queue_order([by_id[jid] for jid in ids])
+        return ids
+
+    def _store_queue_order(self, rows: list[dict]) -> None:
+        """Speichert eine FIFO-Gesamtordnung und erneuert nur gültige Queue-Einträge."""
+        # MusicAI verwendet bewusst die schlanke Database-API ohne ``many``.
+        # Einzelupdates bleiben dabei durch deren Sperr-/Retry-Logik NAS-sicher.
+        for pos, item in enumerate(rows):
+            self.db.execute("UPDATE jobs SET priority=? WHERE id=?", ((len(rows) - pos) * 10, item["id"]))
+        for item in rows:
+            self._enqueue(item["kind"], item["id"])
 
     def cancel(self, job_id: int) -> bool:
         context = self.contexts.get(job_id)
-        if context: context.cancel_event.set(); return True
+        if context:
+            if not context.cancel_event.is_set():
+                context.cancel_event.set()
+                context.log("Abbruch angefordert - der aktuelle Generierungsschritt wird beendet …", logging.WARNING)
+            return True
         row = self.db.one("SELECT status FROM jobs WHERE id=?", (job_id,))
         if row and row["status"] == "queued":
             self.db.execute("UPDATE jobs SET status='canceled', finished=? WHERE id=?", (time.time(), job_id)); return True
@@ -142,9 +173,9 @@ class JobManager:
 
     def _worker(self, kind: str) -> None:
         while True:
-            job_id = self.queues[kind].get()[2]
+            queued = self.queues[kind].get(); job_id, expected_priority = queued[2], queued[3]
             row = self.db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
-            if not row or row["status"] != "queued": continue
+            if not row or row["status"] != "queued" or row.get("priority", 0) != expected_priority: continue
             context = JobContext(self, job_id, kind, row["title"]); self.contexts[job_id] = context
             self.db.execute("UPDATE jobs SET status='running', started=? WHERE id=?", (time.time(), job_id))
             log.info("=== Job %s gestartet: %s (%s) ===", job_id, row["title"], kind)

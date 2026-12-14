@@ -1,4 +1,4 @@
-# KI-Pakete fuer Training und Erzeugung (Python 3.10-3.12). Entspricht der Umgebung von ..\SeriesAI\.venv, plus peft.
+# KI-Pakete fuer Training und Erzeugung in der ausschliesslich von MusicAI verwalteten Umgebung (Python 3.10-3.12).
 # PyTorch mit CUDA 12.4 (RTX-Karten); ohne NVIDIA-GPU stattdessen die CPU-Variante von https://pytorch.org waehlen.
 --extra-index-url https://download.pytorch.org/whl/cu124
 torch==2.6.0+cu124

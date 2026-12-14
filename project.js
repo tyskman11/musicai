@@ -1,14 +1,16 @@
-// Pool-Anbindung fuer MusicAI: verteilte Transkription (Whisper im Browser, jeder Abschnitt wird doppelt geprueft),
-// z. B. fuer Liedtexte. Eingang: pool/input (nur dort abgelegte Dateien werden verteilt), Ergebnis: pool/results/<datei>.transcript.json
+// Pool-Anbindung fuer MusicAI: Freigegebene Audiodateien werden wie bei den
+// anderen Projekten abschnittsweise transkribiert. Training und Erzeugung
+// verbleiben auf dem NAS; nur die klar abgegrenzte Audio-Vorverarbeitung wird
+// weltweit verteilt.
 const path = require('path');
 const { createQueue } = require('../../server/chunk-queue');
 const log = require('../../server/logger').for('pool-musicai');
-const queue = createQueue({ id: 'musicai', dir: __dirname, model: 'onnx-community/whisper-base', language: null, sources: [path.join(__dirname, 'input')], log });
+const queue = createQueue({ id: 'musicai', dir: __dirname, model: 'onnx-community/whisper-base', language: null, sources: [path.join(__dirname, 'input'), path.join(__dirname, 'data')], log });
 
 module.exports = {
   id: 'musicai',
   name: 'MusicAI',
-  description: 'Lernt den Stil von Musik-Creators (mit Rechte-Bestätigung) und erzeugt neue Musik. Im Pool: Sprach-Transkription von Audio-Abschnitten, z. B. Liedtexte.',
+  description: 'Lernt den Stil von Musik-Creators (mit Rechte-Bestätigung) und erzeugt neue Musik.',
   enabled: true,
   alive: 'http://127.0.0.1:8790/',   // Antwort = start.py laeuft; der Pool startet das Projekt nie selbst
   browserOnly: true,

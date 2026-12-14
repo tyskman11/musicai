@@ -31,8 +31,13 @@ training:                      # LoRA-Feintuning des MusicGen-Decoders je Creato
   lora_dropout: 0.05
   fp16: true
   gradient_checkpointing: true
+  dominant_tempo_only: true   # verhindert, dass abweichende Nebenstile den Creator-Adapter verwässern
 
 generation:
+  wait_for_comfy: true         # Render-Jobs warten abbrechbar, bis ComfyUI lokal bereit ist
+  comfy_path: "../ComfyUI"  # Nachbarordner auf der NAS (projektrelativ, gilt unter Windows und Linux); wird nicht automatisch gestartet
+  comfy_url: "http://127.0.0.1:8189/system_stats"
+  comfy_retry_seconds: 10
   max_seconds: 30              # MusicGen-Kontext; laengere Stuecke werden aus Fortsetzungen zusammengesetzt
   guidance_scale: 3.0
   temperature: 1.0

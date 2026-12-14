@@ -26,15 +26,28 @@ def clean_title(path: Path) -> str:
     return re.sub(r"\s+", " ", re.sub(r"\s*\[[0-9A-Za-z_-]{8,}\]\s*$", "", path.stem)).strip()      # Download-IDs in eckigen Klammern entfernen
 
 
+def source_dir_key(path: str | Path, config: Config) -> str:
+    """Stabiler Schluessel fuer einen Inbox-Ordner bei unterschiedlichen NAS-Mounts."""
+    parts = [part for part in re.split(r"[\\/]+", str(path)) if part not in ("", ".")]
+    # Bei Proxy-, Linux- und Windows-Pfaden ist der Praefix verschieden, der
+    # Teil hinter input/ aber identisch.
+    for index, part in enumerate(parts):
+        if part.casefold() == "input":
+            return str(config.input.joinpath(*parts[index + 1:])).replace("/", "\\").casefold()
+    return str(path).replace("/", "\\").casefold()
+
+
 def sync_inbox(db: Database, config: Config) -> list[dict]:
     """Jeder Unterordner von input/ ist ein Creator. Neue Ordner werden angelegt (ohne Rechte-Haken: Training bleibt gesperrt)."""
     created = []
+    known_sources = {source_dir_key(row["source_dir"], config) for row in db.query("SELECT source_dir FROM creators")}
     for folder in sorted(p for p in config.input.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))):
-        if db.one("SELECT id FROM creators WHERE source_dir=?", (str(folder),)): continue
+        if source_dir_key(folder, config) in known_sources: continue
         slug = slugify(folder.name)
         if db.one("SELECT id FROM creators WHERE slug=?", (slug,)): slug = f"{slug}-{int(time.time()) % 10000}"
         db.execute("INSERT INTO creators(slug,name,source_dir,created) VALUES(?,?,?,?)", (slug, folder.name, str(folder), time.time()))
         created.append(db.one("SELECT * FROM creators WHERE slug=?", (slug,)))
+        known_sources.add(source_dir_key(folder, config))
     return created
 
 

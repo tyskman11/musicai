@@ -2,6 +2,84 @@
 
 Dieses Dokument erfasst Änderungen, die Verhalten, Daten oder Voraussetzungen des Projekts betreffen.
 
+## 0.2.19 – 14. Dezember 2026
+
+- Render-Jobs ohne gewählten Stil (Basismodell-Vergleich) brechen nicht mehr mit „Mindestens ein Stil braucht ein Gewicht > 0“ ab, sondern erzeugen mit dem Basismodell und der Beschreibung.
+- `generation.comfy_path` ist projektrelativ (`../ComfyUI`). Der Windows-Laufwerkspfad wurde unter Linux auf der NAS falsch an das Projektverzeichnis angehängt und löste eine irreführende „Ordner fehlt“-Warnung aus.
+
+- Sicherheit: Die NAS-Begrenzung für Creator-Ordner ließ sich mit `..` im Pfad umgehen und war unter Linux/Synology faktisch das ganze Dateisystem (`/`). Pfade werden nun normalisiert geprüft; ohne `paths.nas_root` gilt unter Linux nur die Freigabe `/volumeN/<share>` (sonst der Projektordner).
+- Die API lehnt zu große (> 1 MB), ungültige oder nicht-objektförmige JSON-Anfragen mit 400/413 ab statt mit einem 500-Fehler.
+- Der Setup-Download von ffmpeg wird gegen die veröffentlichte SHA-256-Summe geprüft und bei Abweichung verworfen (wie schon beim portablen Python).
+- Ein Stück lässt sich nicht mehr löschen, solange ein Render-Job dafür wartet oder läuft.
+
+## 0.2.18 – 6. Dezember 2026
+
+- Die Audio-Tokenanzahl berücksichtigt das MusicGen-Codebook-Delay. Kurze Rundungsreste lösen dadurch keine zusätzliche Fortsetzung mit einem abrupten Endübergang aus.
+- Die feste Mindestanzahl von 64 Tokens entfällt, damit kurze Restpassagen passend zur angeforderten Länge berechnet werden.
+
+## 0.2.17 – 28. November 2026
+
+- Audiofortsetzungen überblenden nun das zeitlich passende Ende des rekonstruierten Kontexts. Die bisherige Verbindung konnte frühere Passagen wiederholen und den Rhythmus verschieben.
+- Segmentlänge und Kontext werden geprüft. Ungültige Samples und Fortsetzungen ohne neue Samples brechen mit einer konkreten Fehlermeldung ab.
+- Das Studio bietet direkte Einzel-Creator-Auswahl, Basismodell-Auswahl und normierte Mischanteile. Große Creator-Mischungen zeigen einen Hinweis für Stilvergleiche.
+- Neue Render-Aufträge speichern auch bei zufälliger Wahl einen konkreten Seed für spätere Vergleichsläufe.
+
+## 0.2.16 – 12. November 2026
+
+- MusicGen wechselt bei fehlendem CUDA-Gerät auch bei expliziter GPU-Konfiguration auf CPU und lädt dabei unquantisiert. Render-Jobs zeigen das gewählte Gerät im Job-Log.
+- Die ComfyUI-Bereitschaftsprüfung wartet unbegrenzt. Einzelne HTTP-Abfragen dürfen standardmäßig bis zu 60 Sekunden auf eine Antwort warten und werden anschließend wiederholt.
+
+## 0.2.15 – 28. Oktober 2026
+
+- Der Queue-Button heißt nun „Als Nächstes“. Ein bereits laufender Job bleibt zwingend Nr. 1; der vorgezogene wartende Job wird daher direkt dahinter als Nr. 2 ausgeführt.
+
+## 0.2.14 – 28. Oktober 2026
+
+- Die Queue-Umsortierung nutzt nun die NAS-sichere MusicAI-Datenbank-API statt einer nur in ASMRAI vorhandenen Massenoperation. ↑/↓ und „An Position 1“ sind damit ausführbar.
+
+## 0.2.13 – 28. Oktober 2026
+
+- Die Jobliste wird als echte Queue dargestellt: laufende Arbeit zuerst, anschließend wartende Jobs in ihrer gespeicherten Reihenfolge. Sie zeigt nun `Nr. 1`, `Nr. 2` usw. statt die umgekehrte Datenbank-ID-Reihenfolge.
+- ↑, ↓ und „An Position 1“ ordnen die gesamte wartende Queue dauerhaft um. Die API und die Übersichtsseite verwenden dieselbe Reihenfolge.
+
+## 0.2.12 – 26. Oktober 2026
+
+- Die Job-Warteschlange verwendet jetzt wie ASMRAI priorisierte, FIFO-stabile Einträge mit Schutz gegen veraltete Queue-Einträge nach einer Umordnung. Wartende Jobs können serverseitig vorgezogen oder innerhalb ihrer Job-Art umsortiert werden.
+- Abbruchanforderungen werden sofort im sichtbaren Job-Log protokolliert; ein Neustart reiht angefangene Jobs vor späteren Wartenden wieder ein.
+
+## 0.2.11 – 26. Oktober 2026
+
+- Die wartende MusicAI-Erzeugung prüft die vorhandene lokale ComfyUI-Installation auf Port `8189` statt auf dem falschen Port `8188`.
+- Beim Neustart werden laufende oder wartende Jobs wieder eingereiht, statt als unterbrochen stehenzubleiben. Der bestehende Render-Job setzt damit die Prüfung gegen den korrekten Dienst fort.
+
+## 0.2.10 – 26. Oktober 2026
+
+- Die zentrale Pfadbereinigung erkennt das letzte echte MusicAI-Projektverzeichnis in Proxy-URLs. Dadurch werden Windows-, UNC- und Access-Proxy-Aliasse desselben Creator-Ordners samt Titeln zuverlässig vereinheitlicht und zusammengeführt.
+
+## 0.2.9 – 26. Oktober 2026
+
+- Creator-Ordner werden bei Dashboard-Hinzufügen, Inbox-Scan und Startbereinigung alias-unabhängig verglichen. Derselbe NAS-Ordner kann nicht mehr über einen Windows-, UNC- oder Proxy-Pfad doppelt registriert werden.
+
+## 0.2.8 – 26. Oktober 2026
+
+- Stiltraining verwendet standardmäßig nur die dominante Tempo-Familie eines Creators. Abweichende Nebenstile verwässern den LoRA-Adapter nicht mehr; die Einstellung `training.dominant_tempo_only` kann bei Bedarf deaktiviert werden.
+
+## 0.2.7 – 26. Oktober 2026
+
+- Halbtempo-/Doppeltempo-Erkennungen werden zur dominanten Tempo-Familie eines Creators zusammengeführt. Profil, Prompt und künftige Trainings-Captions verwenden damit bei Ran-D das dominante Hardstyle-Tempo statt eines verfälschten Durchschnitts.
+
+## 0.2.6 – 25. Oktober 2026
+
+- Render-Jobs warten jetzt abbrechbar auf den lokalen ComfyUI-Statusdienst, bevor MusicGen geladen oder Audio erzeugt wird. Der Jobstatus zeigt die Wartephase und versucht die Verbindung in konfigurierbaren Intervallen erneut.
+
+## 0.2.5 – 24. Oktober 2026
+
+- MusicAI verwendet nur noch seine eigene `.venv`, das eigene portable Python unter `runtime/python` und das eigene FFmpeg unter `runtime/ffmpeg`.
+- Der Windows-Starter hat keinen Fallback auf gemeinsame Laufzeitordner mehr.
+- Die optionale Dashboard-Host-Registrierung enthält keine Queue-, Whisper- oder Logger-Abhängigkeiten zu anderen Projekten.
+- Fehleranalyse und Dokumentation verweisen auf eigenständig konfigurierbare lokale Dienste statt auf ein Nachbarprojekt.
+- Die Erzeugung verwendet Qualitätsanker auch bei leerer Beschreibung; die Adapter-Stärke ist zum Schutz vor Artefakten auf 1,25 begrenzt. Das Dashboard empfiehlt 30-Sekunden-Vorschauen und eine Stil-Stärke von 0,6–1,1.
+
 ## 0.2.4 – 19. Oktober 2026
 
 - Ausschließlich lokale NAS-Pfade: UNC-/Proxy-Pfade werden auf den vorhandenen gemappten NAS-Laufwerksbuchstaben (hier `B:\`) umgestellt. SQLite verwendet damit keinen UNC-Zugriff mehr.

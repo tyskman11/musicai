@@ -4,6 +4,9 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
+import re
+import secrets
 import shutil
 import subprocess
 import time
@@ -33,8 +36,10 @@ class App:
         self.jobs.register("analyze", lambda ctx, p: pipeline.analyze_creator(ctx, self.db, self.config, p["creator_id"], bool(p.get("force")), p.get("limit"), bool(p.get("only_failed"))))
         self.jobs.register("train", lambda ctx, p: train_creator(ctx, self.db, self.config, p["creator_id"]))
         self.jobs.register("render", lambda ctx, p: render_piece(ctx, self.db, self.config, p["piece_id"]))
-        for job in self.db.query("SELECT id FROM jobs WHERE status='running'"):
-            self.db.execute("UPDATE jobs SET status='interrupted', finished=? WHERE id=?", (time.time(), job["id"]))
+        # Ein laufender Job hat beim Prozessende keinen aktiven Worker mehr.
+        # JobManager.resume() stellt ihn kontrolliert wieder in die Queue. Ihn
+        # vorher als "interrupted" zu markieren würde genau dieses Fortsetzen
+        # verhindern und ließe etwa wartende ComfyUI-Renderjobs hängen.
         pipeline.sync_inbox(self.db, self.config)
         self.jobs.resume()
 
@@ -47,7 +52,7 @@ class App:
         """
         groups: dict[str, list[dict]] = {}
         for creator in self.db.query("SELECT id,source_dir,rights FROM creators"):
-            groups.setdefault(str(creator["source_dir"]).replace("/", "\\\\").casefold(), []).append(creator)
+            groups.setdefault(self._source_key(creator["source_dir"]), []).append(creator)
         merged = 0
         for creators in groups.values():
             if len(creators) < 2: continue
@@ -67,6 +72,20 @@ class App:
                     self.db.execute("UPDATE adapters SET creator_id=? WHERE creator_id=?", (keep["id"], extra["id"]))
                 self.db.execute("DELETE FROM creators WHERE id=?", (extra["id"],)); merged += 1
         return merged
+
+    @staticmethod
+    def _source_key(source_dir: str) -> str:
+        """Vergleichsschluessel fuer NAS-/Proxy-/Windows-Aliasse desselben Projekts."""
+        parts = [part for part in re.split(r"[\\/]+", str(source_dir)) if part not in ("", ".")]
+        root_name = ROOT.name.casefold()
+        # Der Access-Proxy kann bereits im URL-Praefix ``musicai`` tragen.
+        # Massgeblich ist deshalb das letzte (reale) Projektverzeichnis.
+        for index in range(len(parts) - 1, -1, -1):
+            part = parts[index]
+            if part.casefold() == root_name:
+                # Alles vor MusicAI ist nur der jeweilige Mount-/Proxy-Praefix.
+                return str(ROOT.joinpath(*parts[index + 1:])).replace("/", "\\").casefold()
+        return str(source_dir).replace("/", "\\").casefold()
 
     # Creators ----------------------------------------------------------------------------------
     def nas_folders(self, relative: str = "") -> dict:
@@ -90,7 +109,10 @@ class App:
         root = self.config.nas_root
         folder = Path(source_dir).expanduser()
         folder = folder if folder.is_absolute() else ROOT / folder
-        try: folder.relative_to(root)
+        # Lexikalisch normalisieren (kein resolve(): das wuerde das gemappte NAS-Laufwerk wieder in UNC verwandeln),
+        # sonst umgeht "<nas>/../etc" die relative_to-Pruefung.
+        folder = Path(os.path.normpath(folder))
+        try: folder.relative_to(Path(os.path.normpath(root)))
         except ValueError as error: raise ValueError(f"Ordner muss auf dem lokalen NAS liegen ({root}).") from error
         if not folder.is_dir(): raise ValueError(f"Ordner nicht gefunden: {folder}")
         return folder
@@ -113,6 +135,10 @@ class App:
         folder = self._nas_folder(str(folder))
         slug = pipeline.slugify(name)
         if self.db.one("SELECT id FROM creators WHERE slug=?", (slug,)): raise ValueError(f"Creator '{slug}' existiert schon.")
+        folder_key = self._source_key(str(folder))
+        for existing in self.db.query("SELECT id,name,source_dir FROM creators"):
+            if self._source_key(existing["source_dir"]) == folder_key:
+                raise ValueError(f"Dieser Musikordner ist bereits als Creator '{existing['name']}' verknuepft.")
         cid = self.db.execute("INSERT INTO creators(slug,name,source_dir,notes,created) VALUES(?,?,?,?,?)", (slug, name, str(folder), notes, time.time()))
         creator = self.db.one("SELECT * FROM creators WHERE id=?", (cid,)); added, total = pipeline.scan_creator(self.db, creator)
         return {**creator, "tracks": total}
@@ -193,9 +219,12 @@ class App:
         weights = {k: float(v) for k, v in (params.get("styles") or {}).items() if float(v) > 0}
         if weights: resolve_styles(self.db, self.config, weights)      # frueh melden, wenn ein Stil unbekannt ist
         seconds = max(5.0, min(float(params.get("seconds", 30)), 1800.0))
+        # Sehr hohe LoRA-Staerke drueckt den kleinen Stiladapter in die
+        # Basisgewichte und erzeugt hörbare Artefakte.  0.6–1.1 ist der
+        # sinnvolle Bereich; 1.25 bleibt als begrenzter manueller Spielraum.
         clean = {"styles": normalize_weights(weights) if weights else {}, "prompt": str(params.get("prompt", ""))[:500], "seconds": seconds,
-                 "strength": max(0.0, min(float(params.get("strength", 1.0)), 2.0)), "use_profile": bool(params.get("use_profile", True)),
-                 "seed": int(params["seed"]) if params.get("seed") not in (None, "") else None}
+                 "strength": max(0.0, min(float(params.get("strength", 0.9)), 1.25)), "use_profile": bool(params.get("use_profile", True)),
+                 "seed": int(params["seed"]) if params.get("seed") not in (None, "") else secrets.randbelow(2**31)}
         for key in ("guidance_scale", "temperature"):
             if params.get(key): clean[key] = float(params[key])
         name = (params.get("name") or "").strip() or (", ".join(clean["styles"]) or "Stueck")[:60]
@@ -207,8 +236,18 @@ class App:
         return [{**p, "params": json.loads(p["params"])} for p in self.db.query("SELECT * FROM pieces ORDER BY id DESC")]
 
     def delete_piece(self, piece_id: int) -> None:
+        if any(json.loads(job["params"] or "{}").get("piece_id") == piece_id for job in self.jobs.active("render")): raise ValueError("Das Stück wird gerade erzeugt – zuerst den Render-Job abbrechen.")
         shutil.rmtree(self.config.tracks / str(piece_id), ignore_errors=True)
         self.db.execute("DELETE FROM pieces WHERE id=?", (piece_id,))
+
+    def clear_pieces(self) -> int:
+        """Löscht erzeugte Stücke samt Ausgaben, niemals während eines Renders."""
+        if self.jobs.active("render"):
+            raise ValueError("Laufende Render-Jobs zuerst abbrechen.")
+        ids = [row["id"] for row in self.db.query("SELECT id FROM pieces")]
+        for piece_id in ids:
+            self.delete_piece(piece_id)
+        return len(ids)
 
     # Status ------------------------------------------------------------------------------------
     def overview(self) -> dict:
@@ -240,7 +279,10 @@ class App:
             creators.append({"id": c["id"], "slug": c["slug"], "name": c["name"], "tracks": c["tracks"], "hours": c["hours"], "analyzed": c["analyzed"], "errors": c["errors"],
                              "rights": bool(c["rights"]), "adapter": c["adapter"],
                              "profile": profile and {k: profile[k] for k in ("bpm", "bpm_min", "bpm_max", "keys", "centroid_hz", "dynamic_range_db", "onset_rate", "bands", "energy_arc", "caption")}})
-        jobs = [{k: v for k, v in j.items() if k != "log"} for j in self.db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT 8")]
+        order = """CASE WHEN status='running' THEN 0 WHEN status='queued' THEN 1 ELSE 2 END,
+                   CASE WHEN status IN ('running','queued') THEN priority ELSE 0 END DESC,
+                   CASE WHEN status IN ('running','queued') THEN id ELSE -id END ASC"""
+        jobs = [{k: v for k, v in j.items() if k != "log"} for j in self.db.query(f"SELECT * FROM jobs ORDER BY {order} LIMIT 8")]
         for j in jobs:
             ctx = self.jobs.contexts.get(j["id"])
             if ctx and j["status"] == "running": j["progress"] = ctx._progress; j["current"] = ctx.current; j["elapsed"] = time.monotonic() - ctx.started

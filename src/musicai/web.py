@@ -17,6 +17,7 @@ from .logging_setup import tail
 from .profile import build_profile, get_profile
 
 STATIC = Path(__file__).parent / "static"
+MAX_BODY = 1_000_000      # die API verarbeitet nur kleine JSON-Objekte
 log = logging.getLogger("musicai.web")
 ROUTES: list[tuple[str, re.Pattern, str]] = []
 
@@ -103,11 +104,17 @@ class Api:
     @route("DELETE", r"/api/pieces/(\d+)")
     def delete_piece(self, q, body, pid): self.app.delete_piece(int(pid)); return {"ok": True}
 
+    @route("POST", "/api/pieces/clear")
+    def clear_pieces(self, q, body): return {"deleted": self.app.clear_pieces()}
+
     # Jobs --------------------------------------------------------------------------------------
     @route("GET", "/api/jobs")
     def jobs(self, q, body):
         limit = int((q.get("limit") or ["50"])[0])
-        return [{k: v for k, v in row.items() if k != "log"} for row in self.app.db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?", (limit,))]
+        order = """CASE WHEN status='running' THEN 0 WHEN status='queued' THEN 1 ELSE 2 END,
+                   CASE WHEN status IN ('running','queued') THEN priority ELSE 0 END DESC,
+                   CASE WHEN status IN ('running','queued') THEN id ELSE -id END ASC"""
+        return [{k: v for k, v in row.items() if k != "log"} for row in self.app.db.query(f"SELECT * FROM jobs ORDER BY {order} LIMIT ?", (limit,))]
 
     @route("GET", r"/api/jobs/(\d+)")
     def job(self, q, body, jid): return self.app.db.one("SELECT * FROM jobs WHERE id=?", (int(jid),)) or (404, {"error": "nicht gefunden"})
@@ -136,6 +143,12 @@ class Api:
     @route("POST", "/api/jobs/clear")
     def clear_jobs(self, q, body): return {"deleted": self.app.jobs.delete(statuses=body.get("statuses"))}
 
+    @route("POST", r"/api/jobs/(\d+)/prioritize")
+    def prioritize_job(self, q, body, jid): self.app.jobs.prioritize(int(jid), int(body.get("priority", 20))); return {"ok": True}
+
+    @route("POST", r"/api/jobs/(\d+)/reorder")
+    def reorder_job(self, q, body, jid): return {"jobs": self.app.jobs.reorder(int(jid), str(body.get("direction", "")))}
+
     @route("POST", r"/api/jobs/(\d+)/retry")
     def retry_job(self, q, body, jid): return {"job": self.app.jobs.retry(int(jid))}
 
@@ -160,8 +173,8 @@ def make_handler(app: App, host: str, port: int):
             self.end_headers()
             if self.command != "HEAD": self.wfile.write(payload)
 
-        def _json(self, status: int, data) -> None:
-            self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        def _json(self, status: int, data, close: bool = False) -> None:
+            self._send(status, json.dumps(data, ensure_ascii=False).encode(), "application/json; charset=utf-8", {"Connection": "close"} if close else None)
 
         def _guard(self) -> bool:
             """Schuetzt gegen DNS-Rebinding und fremde Webseiten (CSRF) bei lokalem Betrieb."""
@@ -211,10 +224,15 @@ def make_handler(app: App, host: str, port: int):
             parsed = urlparse(self.path); path = parsed.path
             if self.command in ("GET", "HEAD") and not path.startswith("/api/"): return self._static(path)
             body = {}
-            length = int(self.headers.get("Content-Length") or 0)
+            try: length = int(self.headers.get("Content-Length") or 0)
+            except ValueError: return self._json(400, {"error": "Ungueltiger Content-Length"})
+            if length > MAX_BODY:
+                self.close_connection = True      # der ungelesene Body wuerde sonst die naechste Anfrage auf derselben Verbindung stoeren
+                return self._json(413, {"error": "Anfrage zu gross"}, close=True)
             if length:
                 try: body = json.loads(self.rfile.read(length) or b"{}")
-                except json.JSONDecodeError: return self._json(400, {"error": "Ungueltiges JSON"})
+                except (json.JSONDecodeError, UnicodeDecodeError): return self._json(400, {"error": "Ungueltiges JSON"})
+                if not isinstance(body, dict): return self._json(400, {"error": "JSON-Objekt erwartet"})
             method = "GET" if self.command == "HEAD" else self.command
             for route_method, pattern, name in ROUTES:
                 match = pattern.match(path)
