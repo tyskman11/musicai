@@ -41,7 +41,8 @@ The change history is in [CHANGELOG.md](CHANGELOG.md). Diagnostic events are wri
 1. Create one subfolder per creator in `input/` and add audio or video files. Video files are analysed through their audio track.
 2. Run the resumable analysis job to calculate tempo, key, brightness, dynamics, onset density, bass share, and energy curves, then create a creator style profile.
 3. Record the rights basis and train the style. MusicAI fine-tunes a MusicGen decoder through a LoRA adapter and saves checkpoints after every epoch.
-4. Mix one or more styles with normalized weights, describe the desired result, and generate audio. Longer tracks are created through continuations with short crossfades.
+4. Mix up to three styles with normalized weights (shares below 10 % are dropped), describe the desired result, optionally set a tempo, and generate audio. Tracks are planned in whole bars as sections (intro, build-up, drop, breakdown, outro), each with its own prompt and level curve, and joined through continuations that start and end on bar boundaries. The first segment is time-stretched to the target tempo when two measurements agree. After rendering, the job log reports tempo, dynamic range and energy variation so results can be compared with the source songs.
+5. Check a trained adapter with `python start.py evaluate <creator>` (or **Adapter prüfen**): it compares the loss on training clips with and without the adapter.
 
 CLI examples:
 
@@ -49,7 +50,8 @@ CLI examples:
 python start.py analyze <creator>
 python start.py rights <creator> "own recordings"
 python start.py train <creator>
-python start.py generate --style alice=70 --style bob=30 --prompt "soft piano" --seconds 90
+python start.py generate --style alice=70 --style bob=30 --prompt "soft piano" --seconds 90 --bpm 128
+python start.py evaluate alice
 ```
 
 ## How it works
@@ -64,6 +66,7 @@ python start.py generate --style alice=70 --style bob=30 --prompt "soft piano" -
 
 ## Limits
 
+- Generating on a CPU is impractical with `musicgen-large` (measured on the NAS: roughly 4–17 minutes per second of audio). Use a machine with an NVIDIA GPU.
 - MusicGen produces mono 32 kHz music and does not generate lyric vocals. `musicgen-small` is best treated as a sketching model; the shipped `config.yaml` selects `musicgen-large`, which needs 4-bit quantisation (`bitsandbytes`) on a 6 GB GPU.
 - An interrupted training resumes after the last completed epoch when data, base model, rank and epoch count are unchanged.
 - A 6 GB GPU is generally not sufficient for practical `medium` or `large` model training.

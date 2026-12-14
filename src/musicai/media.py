@@ -40,6 +40,16 @@ def decode(config: Config, path: str | Path, sample_rate: int, start: float = 0.
     return data.reshape(-1, channels) if channels > 1 else data.copy()
 
 
+def stretch(config: Config, audio: np.ndarray, sample_rate: int, ratio: float) -> np.ndarray:
+    """Tempo ohne Tonhoehenaenderung per ffmpeg (atempo). ratio > 1 = schneller (kuerzer), 0.5 <= ratio <= 2."""
+    if not 0.5 <= ratio <= 2.0: raise ValueError("Tempo-Faktor muss zwischen 0,5 und 2 liegen.")
+    cmd = [config.ffmpeg, "-v", "error", "-nostdin", "-f", "f32le", "-ar", str(sample_rate), "-ac", "1", "-i", "-",
+           "-filter:a", f"atempo={ratio:.6f}", "-f", "f32le", "-"]
+    out = subprocess.run(cmd, input=np.ascontiguousarray(audio, dtype="<f4").tobytes(), capture_output=True, creationflags=NO_WINDOW)
+    if out.returncode != 0 or not out.stdout: raise RuntimeError(f"ffmpeg atempo fehlgeschlagen: {out.stderr.decode(errors='replace')[:200]}")
+    return np.frombuffer(out.stdout, dtype="<f4").copy()
+
+
 def write_wav(path: Path, audio: np.ndarray, sample_rate: int) -> None:
     import soundfile as sf
     path.parent.mkdir(parents=True, exist_ok=True)

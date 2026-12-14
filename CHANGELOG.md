@@ -2,11 +2,28 @@
 
 Dieses Dokument erfasst Änderungen, die Verhalten, Daten oder Voraussetzungen des Projekts betreffen.
 
+## 0.3.0 – 14. Dezember 2026
+
+Überarbeitung der Erzeugung. Auslöser war eine Messung der bisherigen Ausgaben gegen die Quell-Songs (Da Tweekaz) mit dem projekteigenen Analysator: Tempo-Messwerte 102–116 statt 151 BPM (derselbe Detektor liest bei den Ran-D-Quellen 79–103, Tempo-Zahlen sind also nur Anhaltspunkte), Dynamikumfang 4–6 statt 14–16 dB, Energieverlauf über die Zeit praktisch flach (0,04–0,09 statt 0,41–0,55). Das passt zu „klingt wie übereinandergelegte Clips, kein Aufbau“.
+
+- **Songaufbau:** Stücke werden abschnittsweise geplant (Intro, Build-up, Drop, Breakdown, Outro; kurze Stücke bekommen kürzere Pläne, 8-s-Vorschauen gleich den Drop). Jeder Abschnitt hat einen eigenen Prompt-Baustein und einen Pegelverlauf. Neues Modul `structure.py`, Schalter `generation.structure`, im Studio „Songaufbau“.
+- **Takt-Raster:** Segmente beginnen und enden auf ganzen Takten, der Kontext einer Fortsetzung besteht aus ganzen Takten. Das Tempo kommt aus dem Feld „Tempo“, einer BPM-Angabe im Prompt oder dem Stilprofil.
+- **Tempo-Korrektur:** Sobald 12 s Audio vorliegen (zweiter Versuch bei 24 s), wird bei bekanntem Zieltempo das bisher Erzeugte per Zeitdehnung (ffmpeg `atempo`, höchstens ±15 %) angeglichen, aber nur, wenn zwei Messungen (erste/zweite Hälfte) übereinstimmen. Spätere Segmente übernehmen das Tempo aus ihrem Kontext. Abschaltbar mit `generation.tempo_correction`.
+- **Fortsetzungs-Kontext:** Der Kontext besteht aus ganzen Takten und ist ein Vielfaches des EnCodec-Rasters (640 Samples), damit die Naht bei jedem Tempo, auch 143/146/151 BPM, exakt sitzt.
+- **Prompts:** Keine Verneinungen mehr („no distorted artifacts“, „no vocals“). Der Qualitätsanker ist positiv formuliert; ein gesetztes Zieltempo ersetzt die BPM-Angabe des Profils.
+- **Mischungen:** Höchstens 3 Stile, mindestens 10 % Anteil. Acht Stile zu je 12,5 % hoben sich fast auf.
+- **Mastering:** Einheitliche Lautheit nach den lauten Abschnitten und ein Begrenzer, der erst bei Spitzen über 0,85 weich eingreift; leise Abschnitte bleiben leise. Nach dem Rendern stehen im Job-Log zwei Messungen (Tempo, Dynamikumfang, Energieverlauf): die der Modell-Ausgabe vor Pegelverlauf/Mastering und die des fertigen Stücks. Nur die erste sagt etwas über das Modell.
+- **Adapter prüfen:** Neuer Job (Button „Adapter prüfen“, `python start.py evaluate <creator>`, `POST /api/creators/<id>/evaluate`) misst den Loss auf Trainings-Clips mit Basismodell und mit Adapter und sagt, ob das Training etwas gelernt hat. Die bisherigen Adapter enden bei einem Loss von 7,0–7,8 (Zufall: 7,62); ob das Training oder die schwierige Musik (stark verzerrte Kicks) die Ursache ist, belegt erst diese Messung.
+- Neu im Studio und in der CLI: Tempo (`--bpm`) und Songaufbau (`--no-structure`).
+- Hinweis zur Geschwindigkeit: Auf der NAS-CPU braucht `musicgen-large` laut Job-Logs rund 4–17 Minuten pro Sekunde Audio (30 s: 1 h 53 min bis 5 h 44 min; 8 s: 2 h 17 min). Das Job-Log warnt jetzt, wenn keine GPU gefunden wird.
+- Neue Tests: `tests/test_structure.py` (Planung, Takt-Raster, Pegelverlauf, Mastering, abschnittsweise Erzeugung mit Modell-Ersatz, Mix-Grenzen).
+
 ## 0.2.20 – 14. Dezember 2026
 
 - Ein unterbrochenes Training (Neustart, Abbruch, Absturz) setzt nach der zuletzt gespeicherten Epoche fort statt bei Epoche 0. Der Checkpoint enthält nun Epoche und Datenschlüssel; fortgesetzt wird nur, wenn Trainingsdaten, Basismodell, LoRA-Rang und Epochenzahl exakt übereinstimmen. Die Adam-Momente starten neu, der Lernraten-Verlauf wird fortgesetzt.
 - Die ETA-Anzeige im Training rechnet bei einer Fortsetzung nur mit den tatsächlich in diesem Lauf berechneten Schritten.
 - Jobs-Ansicht: „Beendete löschen“ zeigt die Anzahl (z. B. „(3)“), ist ohne beendete Jobs deaktiviert und meldet das Ergebnis („3 beendete Jobs gelöscht.“). Die Rückfrage entfällt: ein Klick löscht sofort; laufende und wartende Jobs sind nie betroffen.
+- Alle Buttons der WebUI lösen sofort aus, ohne Bestätigungsdialog (Neustart, Training starten, Creator entfernen, Stück löschen, alle Stücke löschen). „Creator entfernen“ lässt den trainierten Adapter immer erhalten; nur die Rechte-Grundlage wird weiter abgefragt, weil sie eine Pflichteingabe ist.
 - Neue Tests (`tests/test_resume.py`, ein Fortsetzungstest in `tests/test_ml.py`).
 
 ## 0.2.19 – 14. Dezember 2026

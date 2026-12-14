@@ -86,9 +86,8 @@ async function retryGroup(id){const g=(window._diag?.groups||[]).find(x=>x.id===
 async function explainGroup(id,btn){const box=document.getElementById('dx'+id);btn.disabled=true;box.innerHTML='<p class="mute">LLM denkt nach …</p>';
  try{const r=await api('/api/jobs/diagnose','POST',{llm:true,group:id});box.innerHTML=`<p style="white-space:pre-wrap">${esc(r.groups[0]?.explanation||'Keine Antwort.')}</p>`}catch(e){box.innerHTML=`<p class="mute">${esc(e.message)}</p>`}btn.disabled=false}
 async function restartApp(){
-  if(!confirm('MusicAI neu starten?\nstart.py startet im Terminal neu (Code-Änderungen werden übernommen). Laufende Jobs werden unterbrochen und später fortgesetzt.'))return;
   try{await api('/api/restart','POST')}catch(e){return toast(e.message||String(e),true)}
-  toast('Neustart läuft ...');
+  toast('Neustart läuft ... laufende Jobs werden unterbrochen und danach fortgesetzt.');
   const t=setInterval(async()=>{try{const r=await fetch(appUrl('/api/overview'),{cache:'no-store'});if(r.ok){clearInterval(t);location.reload()}}catch{}},2000);
 }
 function toast(m,err){const t=$('#toast');t.textContent=m;t.style.display='block';t.style.borderColor=err?'var(--err)':'var(--line)';clearTimeout(t._t);t._t=setTimeout(()=>t.style.display='none',err?7000:3500)}
@@ -143,6 +142,7 @@ async creators(){
   <div class="small mute" style="margin:6px 0">${esc(c.source_dir)}${c.rights?` · Grundlage: ${esc(c.rights_note)}`:''}</div>
   <div class="row"><button class="btn sec" onclick="analyze(${c.id})">Analysieren</button><button class="btn sec" onclick="analyze(${c.id},true)">Alles neu</button>
   <button class="btn" ${c.rights&&c.analyzed?'':'disabled'} onclick="trainStyle(${c.id})" title="${c.rights?'':'Erst Rechte bestätigen'}">Stil trainieren</button>
+  ${c.adapter?`<button class="btn sec" onclick="evalStyle(${c.id})" title="Misst den Loss auf Trainings-Clips mit Basismodell und mit Adapter: zeigt, ob das Training etwas gelernt hat">Adapter prüfen</button>`:''}
   <button class="btn sec" onclick="rights(${c.id},${c.rights})">${c.rights?'Rechte zurücknehmen':'Rechte bestätigen…'}</button>
   <button class="btn sec" onclick="showCreator(${c.id})">Details</button><button class="dng btn" onclick="delCreator(${c.id},'${esc(c.name)}')">Entfernen</button></div>
   <div id="cd${c.id}"></div></div>`).join('')||'<div class="card mute">Noch keine Creators. Lege einen Ordner in <code>input/</code> an.</div>')},
@@ -157,7 +157,9 @@ async studio(){
   <div class="card"><h2>Erzeugen</h2><div class="form"><label class="f wide">Beschreibung (englisch klappt am besten)<textarea id="gp" rows="2" placeholder="z. B. warm piano and soft strings, nostalgic"></textarea></label>
   <label class="f">Länge (Sekunden; 30 empfohlen)<input id="gs" type="number" value="30" min="5" max="1800"></label>
   <label class="f">Stil-Stärke (0,6–1,1 empfohlen)<input id="gst" type="number" value="0.9" step="0.1" min="0" max="1.25"></label>
+  <label class="f">Tempo in BPM (leer = aus Stilprofil/Prompt)<input id="gbpm" type="number" min="50" max="220" placeholder="z. B. 150"></label>
   <label class="f">Seed (leer = zufällig)<input id="gseed" type="number"></label>
+  <label class="f"><span><input id="gstruct" type="checkbox" checked> Songaufbau (Intro, Build-up, Drop, Breakdown, Outro)</span></label>
   <label class="f">Name<input id="gname"></label>
   <label class="f"><span>Tempo/Tonart aus dem Mix ergänzen</span><input id="guse" type="checkbox" checked></label>
   <button class="btn" onclick="gen()">Erzeugen</button></div></div>`;
@@ -194,9 +196,10 @@ async function pickFolder(path=''){
 function chooseFolder(path,display){selectedNasFolder=path;$('#cf').textContent=display;$('#cf').className='small ok';closeFolderPicker()}
 async function addCreator(){await act(async()=>{await api('/api/creators','POST',{name:$('#cn').value,folder:selectedNasFolder});toast('Creator angelegt');selectedNasFolder='';render()})}
 async function analyze(id,force){await act(async()=>{await api(`/api/creators/${id}/analyze`,'POST',{force});toast('Analyse gestartet');go('jobs')})}
-async function trainStyle(id){if(!confirm('Stil-Training starten? Das dauert je nach Datenmenge viele Minuten bis Stunden und belegt die GPU.'))return;await act(async()=>{await api(`/api/creators/${id}/train`,'POST');toast('Training gestartet');go('jobs')})}
+async function evalStyle(id){await act(async()=>{await api(`/api/creators/${id}/evaluate`,'POST');toast('Prüfung gestartet – Ergebnis im Job-Log');go('jobs')})}
+async function trainStyle(id){await act(async()=>{await api(`/api/creators/${id}/train`,'POST');toast('Training gestartet');go('jobs')})}
 async function rights(id,on){await act(async()=>{if(on){await api(`/api/creators/${id}/rights`,'POST',{confirmed:false})}else{const n=prompt('Ich habe die Rechte an diesem Material. Grundlage (z. B. „eigene Aufnahmen“, „Lizenz CC-BY“, „Vertrag vom …“):');if(!n)return;await api(`/api/creators/${id}/rights`,'POST',{confirmed:true,note:n})}render()})}
-async function delCreator(id,name){if(!confirm(`„${name}“ aus MusicAI entfernen? Die Musikdateien bleiben unverändert.`))return;const ad=confirm('Auch den trainierten Stil-Adapter löschen? (OK = ja, Abbrechen = behalten)');await act(async()=>{await api(`/api/creators/${id}?adapter=${ad?1:0}`,'DELETE');render()})}
+async function delCreator(id,name){await act(async()=>{await api(`/api/creators/${id}?adapter=0`,'DELETE');toast(`„${name}“ entfernt (Musikdateien und trainierter Adapter bleiben erhalten).`);render()})}
 async function showCreator(id){const el=$('#cd'+id);if(el.innerHTML){el.innerHTML='';return}await act(async()=>{const [p,t]=await Promise.all([api(`/api/creators/${id}/profile`),api(`/api/creators/${id}/tracks`)]);
   el.innerHTML=`<h3>Stil-Profil</h3>${p.caption?`<div><b>${esc(p.caption)}</b></div><div class="small mute">Tempo ${p.bpm} BPM (${p.bpm_min}–${p.bpm_max}) · Tonarten ${Object.entries(p.keys).slice(0,4).map(([k,v])=>`${k} ${Math.round(v*100)} %`).join(', ')} · Helligkeit ${Math.round(p.centroid_hz)} Hz · Dynamik ${p.dynamic_range_db} dB · Onsets ${p.onset_rate}/s</div>`:'<div class="mute">Noch kein Profil.</div>'}
   <h3>Titel</h3><table><tr><th>Titel</th><th>Dauer</th><th>BPM</th><th>Tonart</th><th></th></tr>${t.slice(0,200).map(x=>`<tr><td>${esc(x.title)}</td><td>${fmtT(x.duration)}</td><td>${x.bpm??'–'}</td><td>${x.key??'–'}</td><td class="${x.error?'err':''}">${esc(x.error||'')}</td></tr>`).join('')}</table>`})}
@@ -213,9 +216,9 @@ function soloStyle(slug){
 }
 async function mixInfo(){const st=Object.fromEntries(Object.entries(mix).filter(([,v])=>v>0));const el=$('#mixinfo');if(!el)return;if(!Object.keys(st).length){el.textContent='Mindestens ein Regler > 0.';return}
   try{const m=await api('/api/mix','POST',{styles:st});el.innerHTML=`<div>${Object.entries(m.weights).map(([slug,w])=>esc(slug)+' '+Math.round(w*100)+' %').join(' · ')}</div>Gemischtes Profil: <b>${esc(m.profile?.caption||'–')}</b>${m.warnings.map(w=>`<div class="warn">${esc(w)}</div>`).join('')}`}catch(e){el.textContent=e.message}}
-async function gen(){const st=Object.fromEntries(Object.entries(mix).filter(([,v])=>v>0));await act(async()=>{await api('/api/pieces','POST',{styles:st,prompt:$('#gp').value,seconds:+$('#gs').value,strength:+$('#gst').value,seed:$('#gseed').value,name:$('#gname').value,use_profile:$('#guse').checked});toast('Erzeugung gestartet');go('jobs')})}
-async function delPiece(id){if(!confirm('Stück löschen?'))return;await act(async()=>{await api('/api/pieces/'+id,'DELETE');render()})}
-async function clearPieces(){if(!confirm('Alle erzeugten Stücke samt WAV/MP3-Dateien löschen?'))return;await act(async()=>{const r=await api('/api/pieces/clear','POST');toast(r.deleted+' Stück(e) gelöscht');render()})}
+async function gen(){const st=Object.fromEntries(Object.entries(mix).filter(([,v])=>v>0));await act(async()=>{await api('/api/pieces','POST',{styles:st,prompt:$('#gp').value,seconds:+$('#gs').value,strength:+$('#gst').value,seed:$('#gseed').value,bpm:$('#gbpm').value,structure:$('#gstruct').checked,name:$('#gname').value,use_profile:$('#guse').checked});toast('Erzeugung gestartet');go('jobs')})}
+async function delPiece(id){await act(async()=>{await api('/api/pieces/'+id,'DELETE');render()})}
+async function clearPieces(){await act(async()=>{const r=await api('/api/pieces/clear','POST');toast(r.deleted+' Stück(e) gelöscht');render()})}
 async function showJob(id,keep){const el=$('#jl'+id);if(!el)return;if(el.innerHTML&&!keep){el.innerHTML='';window._open=null;return}const j=await api('/api/jobs/'+id);window._open=id;el.innerHTML=`<pre>${esc(j.log)}</pre>`;const p=el.querySelector('pre');p.scrollTop=p.scrollHeight}
 async function cancelJob(id){await act(async()=>{await api(`/api/jobs/${id}/cancel`,'POST');render()})}
 async function retryJob(id){await act(async()=>{await api(`/api/jobs/${id}/retry`,'POST');render()})}

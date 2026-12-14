@@ -18,7 +18,7 @@ from .db import Database, dumps
 from .generate import render_piece, resolve_styles
 from .jobs import JobManager
 from .profile import get_profile, mix_profiles, normalize_weights
-from .train import adapter_dir, train_creator
+from .train import adapter_dir, evaluate_adapter, train_creator
 
 log = logging.getLogger("musicai.app")
 
@@ -35,6 +35,7 @@ class App:
         self.watcher = None
         self.jobs.register("analyze", lambda ctx, p: pipeline.analyze_creator(ctx, self.db, self.config, p["creator_id"], bool(p.get("force")), p.get("limit"), bool(p.get("only_failed"))))
         self.jobs.register("train", lambda ctx, p: train_creator(ctx, self.db, self.config, p["creator_id"]))
+        self.jobs.register("evaluate", lambda ctx, p: evaluate_adapter(ctx, self.db, self.config, p["creator_id"]))
         self.jobs.register("render", lambda ctx, p: render_piece(ctx, self.db, self.config, p["piece_id"]))
         # Ein laufender Job hat beim Prozessende keinen aktiven Worker mehr.
         # JobManager.resume() stellt ihn kontrolliert wieder in die Queue. Ihn
@@ -203,6 +204,14 @@ class App:
             for j in self.db.query("SELECT id FROM jobs WHERE kind='render' AND status IN ('error','interrupted')"): self.jobs.delete(job_id=j["id"])
         return {"started": started, "count": sum(len(v) for v in started.values())}
 
+    def start_evaluate(self, creator_id: int) -> int:
+        creator = self.db.one("SELECT name FROM creators WHERE id=?", (creator_id,))
+        if not creator: raise KeyError("Creator nicht gefunden")
+        if not self.db.one("SELECT 1 AS x FROM adapters WHERE creator_id=?", (creator_id,)): raise ValueError("Für diesen Creator gibt es noch keinen trainierten Adapter.")
+        if any(self.jobs.active(kind) for kind in ("render", "train", "evaluate")):
+            raise ValueError("Es läuft bereits ein Render-, Trainings- oder Prüfjob - das Basismodell belegt viel Arbeitsspeicher. Erst abwarten oder abbrechen.")
+        return self.jobs.submit("evaluate", f"Adapter prüfen: {creator['name']}", {"creator_id": creator_id})
+
     def start_train(self, creator_id: int) -> int:
         creator = self.db.one("SELECT name,rights FROM creators WHERE id=?", (creator_id,))
         if not creator: raise KeyError("Creator nicht gefunden")
@@ -227,6 +236,11 @@ class App:
                  "seed": int(params["seed"]) if params.get("seed") not in (None, "") else secrets.randbelow(2**31)}
         for key in ("guidance_scale", "temperature"):
             if params.get(key): clean[key] = float(params[key])
+        if params.get("bpm") not in (None, ""):
+            bpm = float(params["bpm"])
+            if not 50 <= bpm <= 220: raise ValueError("BPM muss zwischen 50 und 220 liegen.")
+            clean["bpm"] = bpm
+        if params.get("structure") is not None: clean["structure"] = bool(params["structure"])
         name = (params.get("name") or "").strip() or (", ".join(clean["styles"]) or "Stueck")[:60]
         now = time.time(); pid = self.db.execute("INSERT INTO pieces(name,params,status,created,updated) VALUES(?,?,?,?,?)", (name, dumps(clean), "queued", now, now))
         job = self.jobs.submit("render", f"Erzeugen: {name} ({seconds:.0f} s)", {"piece_id": pid})

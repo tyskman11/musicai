@@ -82,6 +82,9 @@ class Api:
     @route("POST", r"/api/creators/(\d+)/train")
     def train(self, q, body, cid): return {"job": self.app.start_train(int(cid))}
 
+    @route("POST", r"/api/creators/(\d+)/evaluate")
+    def evaluate(self, q, body, cid): return {"job": self.app.start_evaluate(int(cid))}
+
     @route("GET", r"/api/creators/(\d+)/tracks")
     def tracks(self, q, body, cid): return self.app.tracks(int(cid))
 

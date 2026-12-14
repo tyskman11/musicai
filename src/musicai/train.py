@@ -143,6 +143,54 @@ def resume_epoch(folder: Path, key: str, config: Config, settings: dict, model: 
     return epoch
 
 
+def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: int, clips: int = 8) -> dict:
+    """Misst, ob ein trainierter Adapter wirklich etwas gelernt hat: Loss auf denselben Trainings-Clips mit Basismodell und mit Adapter.
+
+    Referenz: zufaelliges Raten ueber 2048 Codes ergibt ln(2048) = 7,62. Liegt der Adapter-Loss nicht klar unter dem des Basismodells,
+    hat das Training nichts bewirkt. Die kodierten Clips stammen aus dem Trainings-Zwischenspeicher (data/work/train_<slug>.pt).
+    """
+    import math
+    creator = db.one("SELECT * FROM creators WHERE id=?", (creator_id,))
+    if not creator: raise KeyError("Creator nicht gefunden")
+    require_ai()
+    import torch
+    from . import lora
+    folder = adapter_dir(config, creator["slug"]); cache = config.work / f"train_{creator['slug']}.pt"
+    if not (folder / "lora.pt").exists(): raise ValueError(f"Für '{creator['name']}' gibt es noch keinen trainierten Adapter.")
+    if not cache.exists(): raise ValueError("Der Trainings-Zwischenspeicher fehlt - das Training einmal neu starten (er wird dabei neu angelegt).")
+    data = torch.load(cache, map_location="cpu", weights_only=True)
+    codes, captions = [c.long() for c in data["codes"]], list(data["captions"])
+    picks = sorted({round(i * (len(codes) - 1) / max(1, clips - 1)) for i in range(min(clips, len(codes)))})
+    device = pick_device(config); check_load_environment(config, device)
+    ctx.log(f"Prüfe Adapter '{creator['name']}' auf {len(picks)} von {len(codes)} Trainings-Clips ({device.upper()}); Basismodell laden ...")
+    model, processor = load_base(config, device); model.eval()
+    pad = model.config.decoder.pad_token_id
+
+    def mean_loss(label: str) -> float:
+        values = []
+        for n, j in enumerate(picks, 1):
+            ctx.check()
+            labels = delay_labels(codes[j][None].to(device), pad)
+            text = processor.tokenizer([captions[j]], padding=True, return_tensors="pt").to(device)
+            with torch.no_grad(): values.append(float(model(input_ids=text.input_ids, attention_mask=text.attention_mask, labels=labels).loss))
+            ctx.progress(0.1 + (0.4 if label == "Basismodell" else 0.8) * n / len(picks), f"{label}: Clip {n}/{len(picks)}  Loss {values[-1]:.3f}")
+        return float(np.mean(values))
+
+    base = mean_loss("Basismodell")
+    apply = lora.attach if getattr(model, "is_quantized_base", False) else lora.merge
+    changed = apply(model.decoder, [(lora.load_file(folder), 1.0)], strength=1.0)
+    tuned = mean_loss("Mit Adapter")
+    chance = math.log(2048)
+    if base > chance - 0.3: verdict = "Schon das Basismodell liegt nahe am Zufall: das spricht gegen das Training und für ein Problem bei Kodierung, Labels oder Audio-Vorbereitung (oder extrem schwer vorhersagbare Musik)."
+    elif tuned < base - 0.15: verdict = "Der Adapter hat gelernt (Loss deutlich unter dem Basismodell)."
+    elif tuned < base - 0.03: verdict = "Der Adapter hat nur wenig gelernt - mehr Epochen/Daten oder höhere Lernrate prüfen."
+    else: verdict = "Der Adapter bringt auf diesen Clips keine Verbesserung - das Training hat nichts bewirkt (Daten, Lernrate und Epochenzahl prüfen)."
+    ctx.log(f"Loss auf {len(picks)} Trainings-Clips: Basismodell {base:.3f} → mit Adapter {tuned:.3f} (zufälliges Raten: {chance:.2f}; {changed} Schichten). {verdict}")
+    del model
+    if device.startswith("cuda"): torch.cuda.empty_cache()
+    return {"base_loss": base, "adapter_loss": tuned, "chance": chance, "clips": len(picks), "verdict": verdict}
+
+
 def train_creator(ctx: JobContext, db: Database, config: Config, creator_id: int) -> dict:
     creator = db.one("SELECT * FROM creators WHERE id=?", (creator_id,))
     if not creator: raise KeyError("Creator nicht gefunden")
