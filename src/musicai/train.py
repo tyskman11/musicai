@@ -143,11 +143,13 @@ def resume_epoch(folder: Path, key: str, config: Config, settings: dict, model: 
     return epoch
 
 
-def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: int, clips: int = 8) -> dict:
-    """Misst, ob ein trainierter Adapter wirklich etwas gelernt hat: Loss auf denselben Trainings-Clips mit Basismodell und mit Adapter.
+def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: int, clips: int = 6, strengths: tuple = (0.1, 0.25, 0.5, 1.0)) -> dict:
+    """Misst, ob ein trainierter Adapter wirklich etwas gelernt hat: Loss auf Trainings-Clips mit Basismodell und mit Adapter in
+    steigender Staerke (Kurve). Referenz: zufaelliges Raten ueber 2048 Codes ergibt ln(2048) = 7,62.
 
-    Referenz: zufaelliges Raten ueber 2048 Codes ergibt ln(2048) = 7,62. Liegt der Adapter-Loss nicht klar unter dem des Basismodells,
-    hat das Training nichts bewirkt. Die kodierten Clips stammen aus dem Trainings-Zwischenspeicher (data/work/train_<slug>.pt).
+    Die Kurve trennt die Ursachen: sinkt der Loss bei kleiner Staerke und steigt erst bei grosser, zielt der Adapter richtig, ist aber
+    ueberschossen (Lernrate/Schritte zu gross). Steigt er sofort, zeigt das Training in die falsche Richtung. Die kodierten Clips
+    stammen aus dem Trainings-Zwischenspeicher (data/work/train_<slug>.pt).
     """
     import math
     creator = db.one("SELECT * FROM creators WHERE id=?", (creator_id,))
@@ -165,30 +167,38 @@ def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: 
     ctx.log(f"Prüfe Adapter '{creator['name']}' auf {len(picks)} von {len(codes)} Trainings-Clips ({device.upper()}); Basismodell laden ...")
     model, processor = load_base(config, device); model.eval()
     pad = model.config.decoder.pad_token_id
+    quantized = bool(getattr(model, "is_quantized_base", False))
+    steps = [1.0] if quantized else sorted(set(float(x) for x in strengths))      # eine quantisierte Basis laesst sich nicht stufenweise aufrechnen
+    total_runs = 1 + len(steps)
 
-    def mean_loss(label: str) -> float:
+    def mean_loss(label: str, run: int) -> float:
         values = []
         for n, j in enumerate(picks, 1):
             ctx.check()
             labels = delay_labels(codes[j][None].to(device), pad)
             text = processor.tokenizer([captions[j]], padding=True, return_tensors="pt").to(device)
             with torch.no_grad(): values.append(float(model(input_ids=text.input_ids, attention_mask=text.attention_mask, labels=labels).loss))
-            ctx.progress(0.1 + (0.4 if label == "Basismodell" else 0.8) * n / len(picks), f"{label}: Clip {n}/{len(picks)}  Loss {values[-1]:.3f}")
+            ctx.progress(0.05 + 0.9 * (run + n / len(picks)) / total_runs, f"{label}: Clip {n}/{len(picks)}  Loss {values[-1]:.3f}")
         return float(np.mean(values))
 
-    base = mean_loss("Basismodell")
-    apply = lora.attach if getattr(model, "is_quantized_base", False) else lora.merge
-    changed = apply(model.decoder, [(lora.load_file(folder), 1.0)], strength=1.0)
-    tuned = mean_loss("Mit Adapter")
-    chance = math.log(2048)
-    if base > chance - 0.3: verdict = "Schon das Basismodell liegt nahe am Zufall: das spricht gegen das Training und für ein Problem bei Kodierung, Labels oder Audio-Vorbereitung (oder extrem schwer vorhersagbare Musik)."
-    elif tuned < base - 0.15: verdict = "Der Adapter hat gelernt (Loss deutlich unter dem Basismodell)."
-    elif tuned < base - 0.03: verdict = "Der Adapter hat nur wenig gelernt - mehr Epochen/Daten oder höhere Lernrate prüfen."
-    else: verdict = "Der Adapter bringt auf diesen Clips keine Verbesserung - das Training hat nichts bewirkt (Daten, Lernrate und Epochenzahl prüfen)."
-    ctx.log(f"Loss auf {len(picks)} Trainings-Clips: Basismodell {base:.3f} → mit Adapter {tuned:.3f} (zufälliges Raten: {chance:.2f}; {changed} Schichten). {verdict}")
+    base = mean_loss("Basismodell", 0); curve = {0.0: base}
+    adapter = lora.load_file(folder); applied = 0.0
+    for run, strength in enumerate(steps, 1):
+        if quantized: lora.attach(model.decoder, [(adapter, 1.0)], strength=strength)
+        else: lora.merge(model.decoder, [(adapter, 1.0)], strength=strength - applied)      # additiv: nur die Differenz zur vorigen Stufe
+        applied = strength
+        curve[strength] = mean_loss(f"Adapter Stärke {strength:g}", run)
+        ctx.log(f"Stärke {strength:g}: Loss {curve[strength]:.3f} (Basismodell {base:.3f})")
+    chance = math.log(2048); best = min(curve, key=curve.get); full = curve[max(curve)]
+    if base > chance - 0.3: verdict = "Schon das Basismodell liegt nahe am Zufall: das spricht gegen das Training und für ein Problem bei Kodierung, Labels oder Audio-Vorbereitung."
+    elif best == 0.0: verdict = "Kein Adapter-Anteil verbessert den Loss, schon kleine Stärken verschlechtern ihn: das Training zielt in die falsche Richtung (Lernrate, Daten und Trainingsablauf prüfen)."
+    elif full < base - 0.15: verdict = "Der Adapter hat gelernt (Loss bei voller Stärke deutlich unter dem Basismodell)."
+    elif full > base + 0.15: verdict = f"Der Adapter überschießt: am besten ist Stärke {best:g} (Loss {curve[best]:.3f}), bei voller Stärke steigt er auf {full:.3f}. Lernrate senken/weniger Schritte, bis dahin im Studio Stil-Stärke {best:g} verwenden."
+    else: verdict = "Der Adapter bringt auf diesen Clips kaum eine Verbesserung."
+    ctx.log(f"Ergebnis: Kurve {', '.join(f'{k:g}: {v:.3f}' for k, v in sorted(curve.items()))} (Zufall {chance:.2f}). {verdict}")
     del model
     if device.startswith("cuda"): torch.cuda.empty_cache()
-    return {"base_loss": base, "adapter_loss": tuned, "chance": chance, "clips": len(picks), "verdict": verdict}
+    return {"curve": {str(k): v for k, v in curve.items()}, "best_strength": best, "chance": chance, "clips": len(picks), "verdict": verdict}
 
 
 def train_creator(ctx: JobContext, db: Database, config: Config, creator_id: int) -> dict:

@@ -212,3 +212,13 @@ def test_failures_retry_only_failed(tmp_path):
     assert res["count"] == 1 and app.db.one("SELECT params FROM jobs WHERE id=?", (res["started"]["tracks"][0],))["params"].count('"only_failed":true') == 1
     app.retry_failures(["pieces"])
     assert app.db.one("SELECT status FROM pieces WHERE name='p'")["status"] == "queued" and app.db.one("SELECT status FROM pieces WHERE name='ok'")["status"] == "done"
+
+
+def test_no_duplicate_top_level_definitions():
+    """Eine doppelt eingefuegte Funktion faellt nicht auf (die spaetere gewinnt) und fuehrte schon einmal zu altem Verhalten."""
+    import ast
+    seen = []
+    for path in sorted(Path(__file__).resolve().parents[1].glob("src/musicai/*.py")):
+        names = [n.name for n in ast.parse(path.read_text(encoding="utf-8")).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
+        seen += [f"{path.name}:{n}" for n in set(names) if names.count(n) > 1]
+    assert seen == []
