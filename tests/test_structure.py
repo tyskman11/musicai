@@ -270,3 +270,15 @@ def test_variants_create_separate_pieces_with_different_seeds(tmp_path):
     assert seeds == [5, 6, 7] and len({p["job"] for p in result["pieces"]}) == 3
     assert len(app.create_piece({"variants": 99})["pieces"]) == 4                      # Obergrenze
     single = app.create_piece({"name": "Solo"}); assert single["name"] == "Solo" and len(single["pieces"]) == 1
+
+
+def test_strength_zero_allows_all_creators_without_adapters(tmp_path):
+    from musicai.app import App
+    from musicai.generate import resolve_styles
+    app = App(Config({"paths": {"data": str(tmp_path / "d"), "input": str(tmp_path / "i"), "models": str(tmp_path / "m")}, "music": {"cache": str(tmp_path / "c")}}))
+    slugs = []
+    for n in range(5):
+        cid = app.db.execute("INSERT INTO creators(name,slug,source_dir,created) VALUES(?,?,?,?)", (f"C{n}", f"c{n}", "x", 0)); slugs.append(f"c{n}")
+    weights = {s: 1.0 for s in slugs}
+    assert len(resolve_styles(app.db, app.config, weights)["weights"]) == 3                       # mit Adaptern: Deckel
+    assert len(resolve_styles(app.db, app.config, weights, limit_mix=False)["weights"]) == 5      # ohne Adapter: alle

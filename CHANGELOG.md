@@ -18,6 +18,11 @@ Dieses Dokument erfasst Änderungen, die Verhalten, Daten oder Voraussetzungen d
 - Hinweis zur Geschwindigkeit: Auf der NAS-CPU braucht `musicgen-large` laut Job-Logs rund 4–17 Minuten pro Sekunde Audio (30 s: 1 h 53 min bis 5 h 44 min; 8 s: 2 h 17 min). Das Job-Log warnt jetzt, wenn keine GPU gefunden wird.
 - Neue Tests: `tests/test_structure.py` (Planung, Takt-Raster, Pegelverlauf, Mastering, abschnittsweise Erzeugung mit Modell-Ersatz, Mix-Grenzen).
 
+### Training-Fehler gefunden (0.3.0)
+- **Ursache der schlechten Adapter:** MusicGen-large hat `dropout=0.1`. Im Trainingsmodus lag der Loss des *unveränderten* Basismodells bei 8,79 (Zufall: 7,62), im Auswertungsmodus bei 4,23. Die Adapter lernten, dieses Rauschen auszugleichen, und verschlechterten das Modell (Stärke 0,1: 5,14; ab 0,25: ~7,3). Alle bisherigen Adapter sind dadurch unbrauchbar und müssen neu trainiert werden.
+- **Behoben:** `train.disable_dropout` schaltet Dropout/Layerdrop des Basismodells beim Training ab; eine Warnung erscheint, wenn der erste Loss über 7 liegt. Der Adapter-Check misst zusätzlich das Basismodell im Trainingsmodus.
+- **Alle Creator gleichzeitig:** Bei Stil-Stärke 0 (nur Profile, keine Adapter) gilt die Begrenzung auf 3 Stile nicht mehr.
+
 ## 0.2.20 – 14. Dezember 2026
 
 - Ein unterbrochenes Training (Neustart, Abbruch, Absturz) setzt nach der zuletzt gespeicherten Epoche fort statt bei Epoche 0. Der Checkpoint enthält nun Epoche und Datenschlüssel; fortgesetzt wird nur, wenn Trainingsdaten, Basismodell, LoRA-Rang und Epochenzahl exakt übereinstimmen. Die Adam-Momente starten neu, der Lernraten-Verlauf wird fortgesetzt.

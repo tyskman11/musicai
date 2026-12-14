@@ -63,13 +63,13 @@ def wait_for_comfy(ctx: JobContext, config: Config) -> None:
             ctx.check()
 
 
-def resolve_styles(db: Database, config: Config, weights: dict[str, float]) -> dict:
+def resolve_styles(db: Database, config: Config, weights: dict[str, float], limit_mix: bool = True) -> dict:
     """Stil-Gewichte (slug -> Gewicht) -> normierte Gewichte, geladene Adapter, gemischtes Profil, Warnungen."""
     if not any(float(v) > 0 for v in weights.values()):
         # Ein Stück ganz ohne Stil (Basismodell-Vergleich) ist gültig; create_piece legt es so an.
         return {"weights": {}, "adapters": [], "profile": None, "warnings": []}
     norm = normalize_weights(weights); adapters, profiles, warnings = [], [], []
-    if len(norm) > 1:
+    if len(norm) > 1 and limit_mix:
         # Viele Stile zu gleichen Teilen heben sich in den Adapter-Deltas fast auf und klingen nach keinem Creator: begrenzen.
         keep = sorted(norm.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_STYLES]
         keep = [(k, v) for k, v in keep if v >= MIN_SHARE] or keep[:1]
@@ -77,7 +77,7 @@ def resolve_styles(db: Database, config: Config, weights: dict[str, float]) -> d
             total = sum(v for _, v in keep)
             warnings.append(f"Mischung auf die {len(keep)} stärksten Stile begrenzt (höchstens {MAX_STYLES}, mindestens {MIN_SHARE:.0%} Anteil): {', '.join(k for k, _ in keep)}.")
             norm = {k: v / total for k, v in keep}
-    if len(norm) > 2:
+    if len(norm) > 2 and limit_mix:
         warnings.append(f"{len(norm)} Creator gleichzeitig ausgewählt. Für einen gezielten Stilvergleich zunächst einen Creator verwenden.")
     for slug, weight in norm.items():
         creator = db.one("SELECT * FROM creators WHERE slug=?", (slug,))
@@ -298,7 +298,9 @@ def render_piece(ctx: JobContext, db: Database, config: Config, piece_id: int) -
     from . import lora
     db.execute("UPDATE pieces SET status='running', updated=? WHERE id=?", (time.time(), piece_id))
     try:
-        styles = resolve_styles(db, config, params.get("styles") or {})
+        use_adapters = float(params.get("strength", 1.0)) > 0      # Stärke 0: nur Profile/Beschreibung, beliebig viele Creator
+        styles = resolve_styles(db, config, params.get("styles") or {}, limit_mix=use_adapters)
+        if not use_adapters: styles["adapters"] = []
         for warning in styles["warnings"]: ctx.log(warning, logging.WARNING)
         user_prompt = str(params.get("prompt", "")); use_profile = bool(params.get("use_profile", True))
         profile_bpm = styles["profile"].get("bpm") if styles["profile"] else None
@@ -321,6 +323,7 @@ def render_piece(ctx: JobContext, db: Database, config: Config, piece_id: int) -
             apply = lora.attach if getattr(model, "is_quantized_base", False) else lora.merge      # quantisierte Gewichte lassen sich nicht veraendern
             changed = apply(model.decoder, adapters, strength=float(params.get("strength", 1.0)))
             ctx.log("Stil-Mix: " + ", ".join(f"{slug} {w / total:.0%}" for slug, w in merged_weights.items()) + f" ({changed} Schichten angepasst, Staerke {params.get('strength', 1.0)})")
+        elif not use_adapters: ctx.log("Stil-Stärke 0: Adapter werden nicht verwendet, der Stil kommt aus den Profilen von " + (", ".join(styles["weights"]) or "keinem Creator") + ".")
         else: ctx.log("Kein trainierter Adapter ausgewaehlt - es wird nur mit dem Basismodell und der Beschreibung erzeugt.", logging.WARNING)
         model.eval(); model.config.use_cache = True
         settings = {k: config.get("generation", k) for k in ("max_seconds", "guidance_scale", "temperature", "top_k", "continue_overlap_seconds", "crossfade_seconds")}

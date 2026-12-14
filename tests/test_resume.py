@@ -86,3 +86,14 @@ def test_resume_without_or_with_broken_checkpoint(tmp_path):
     assert resume_epoch(folder, "k", CONFIG, SETTINGS, fresh(), 10, ctx) == 0 and any("nicht lesbar" in l for l in ctx.lines)
     (folder / "adapter.json").write_text("{kaputt", encoding="utf-8")
     assert resume_epoch(folder, "k", CONFIG, SETTINGS, fresh(), 10, Ctx()) == 0
+
+
+def test_disable_dropout_keeps_lora_dropout():
+    torch = pytest.importorskip("torch")
+    from musicai import lora
+    from musicai.train import disable_dropout
+    class Layer(torch.nn.Module):
+        def __init__(self): super().__init__(); self.dropout = 0.1; self.q_proj = torch.nn.Linear(4, 4); self.drop = torch.nn.Dropout(0.1)
+    root = torch.nn.Module(); root.layer = Layer(); lora.inject(root, 2, 4, 0.05)
+    assert disable_dropout(root) >= 2
+    assert root.layer.dropout == 0.0 and root.layer.drop.p == 0.0 and root.layer.q_proj.dropout.p == 0.05

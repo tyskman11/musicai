@@ -80,6 +80,22 @@ def load_cache(path: Path, key: str) -> tuple[list, list[str]] | None:
     return ([c.long() for c in data["codes"]], list(data["captions"])) if data.get("key") == key else None
 
 
+def disable_dropout(model: Any) -> int:
+    """Schaltet Dropout und Layerdrop des Basismodells ab (die LoRA-Schichten behalten ihr eigenes kleines Dropout).
+    MusicGen-large hat dropout=0.1: im Trainingsmodus hob das den Loss des unveraenderten Modells von ~4,2 auf ~8,8 (ueber Zufall 7,62) -
+    die Adapter lernten, dieses Rauschen auszugleichen, und verschlechterten dadurch das Modell. -> Anzahl geaenderter Module"""
+    import torch
+    from . import lora
+    own = {id(m) for lm in lora.lora_modules(model).values() for m in lm.modules() if isinstance(m, torch.nn.Dropout)}
+    changed = 0
+    for module in model.modules():
+        if isinstance(module, torch.nn.Dropout) and id(module) not in own and module.p:
+            module.p = 0.0; changed += 1
+        for attr in ("dropout", "layerdrop", "activation_dropout", "attention_dropout"):
+            if isinstance(getattr(module, attr, None), float) and getattr(module, attr): setattr(module, attr, 0.0); changed += 1
+    return changed
+
+
 def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], captions: list[str], settings: dict, device: str,
                checkpoint: Any = None, start_epoch: int = 0) -> dict:
     """Trainiert die LoRA-Parameter des (bereits injizierten) Modells. codes: Liste von Tensoren (K, T).
@@ -95,6 +111,7 @@ def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], ca
     pad = model.config.decoder.pad_token_id
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: min(1.0, (s + 1) / max(2, steps_total // 10)) * max(0.05, 1 - s / steps_total))
     model.train(); model.text_encoder.eval(); model.audio_encoder.eval()
+    ctx.log(f"Dropout des Basismodells abgeschaltet ({disable_dropout(model)} Stellen), nur die LoRA-Schichten behalten ihr eigenes.")
     per_epoch = len(codes) // batch
     start_epoch = max(0, min(int(start_epoch), epochs))
     micro = start_epoch * per_epoch
@@ -120,6 +137,7 @@ def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], ca
                 eta_text = f"{eta_minutes} min" if eta_minutes < 60 else f"{eta_minutes // 60} h {eta_minutes % 60} min"
                 ctx.progress(0.15 + 0.8 * min(step / steps_total, 1.0), f"Epoche {epoch + 1}/{epochs}  Schritt {step}/{steps_total}  Loss {recent:.3f}  ETA {eta_text}")
         if checkpoint: checkpoint(step, float(np.mean(losses[-max(1, len(codes)):])) if losses else 0.0, epoch + 1)
+    if losses and losses[0] > 7.0: ctx.log(f"Warnung: der erste Trainings-Loss liegt bei {losses[0]:.2f} (Zufallsniveau 7,62) - der Trainings-Durchlauf ist vermutlich fehlerhaft.", logging.WARNING)
     return {"steps": step, "loss": float(np.mean(losses[-max(1, len(codes)):])) if losses else 0.0, "seconds": time.monotonic() - started}
 
 
@@ -141,6 +159,24 @@ def resume_epoch(folder: Path, key: str, config: Config, settings: dict, model: 
         ctx.log(f"Checkpoint nicht lesbar ({error}) - Training beginnt von vorn.", logging.WARNING); return 0
     ctx.log(f"Fortsetzung nach Epoche {epoch}/{settings['epochs']} aus dem gespeicherten Checkpoint (Optimizer-Momente starten neu).")
     return epoch
+
+
+def diagnose_training_mode(model: Any, processor: Any, codes: list, captions: list, picks: list, pad: int, device: str, batch: int) -> dict:
+    """Loss des Basismodells (ohne Adapter) im Trainingsmodus und als Batch. Weicht er vom Auswertungsmodus ab, liegt der Fehler im Trainings-Durchlauf."""
+    import torch
+    out: dict[str, float] = {}
+    ids = picks[:2]
+    def run(selection: list) -> float:
+        labels = delay_labels(torch.stack([codes[j] for j in selection]).to(device), pad)
+        text = processor.tokenizer([captions[j] for j in selection], padding=True, return_tensors="pt").to(device)
+        with torch.no_grad(): return float(model(input_ids=text.input_ids, attention_mask=text.attention_mask, labels=labels).loss)
+    model.train(); model.text_encoder.eval(); model.audio_encoder.eval()
+    try:
+        torch.manual_seed(0); out["Trainingsmodus (Dropout an), 2 Clips einzeln"] = float(np.mean([run([j]) for j in ids]))
+    finally: model.eval()
+    same = [j for j in picks if codes[j].shape == codes[picks[0]].shape][:max(2, batch)]
+    if len(same) >= 2: out[f"Auswertungsmodus als Batch aus {len(same)} Clips"] = run(same)
+    return out
 
 
 def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: int, clips: int = 6, strengths: tuple = (0.1, 0.25, 0.5, 1.0)) -> dict:
@@ -182,6 +218,9 @@ def evaluate_adapter(ctx: JobContext, db: Database, config: Config, creator_id: 
         return float(np.mean(values))
 
     base = mean_loss("Basismodell", 0); curve = {0.0: base}
+    if not quantized and not config.get("training", "skip_mode_check", default=False):      # Ursachenpruefung: gleicher Adapter-freier Durchlauf im Trainingsmodus (Dropout) und als Batch
+        mode = diagnose_training_mode(model, processor, codes, captions, picks, pad, device, int(config.get("training", "batch_size", default=1) or 1))
+        ctx.log("Basismodell, gleiche Clips: " + "; ".join(f"{k}: Loss {v:.3f}" for k, v in mode.items()) + f" (Auswertungsmodus {base:.3f})")
     adapter = lora.load_file(folder); applied = 0.0
     for run, strength in enumerate(steps, 1):
         if quantized: lora.attach(model.decoder, [(adapter, 1.0)], strength=strength)

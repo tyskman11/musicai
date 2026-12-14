@@ -227,7 +227,7 @@ class App:
 
     def create_piece(self, params: dict) -> dict:
         weights = {k: float(v) for k, v in (params.get("styles") or {}).items() if float(v) > 0}
-        if weights: resolve_styles(self.db, self.config, weights)      # frueh melden, wenn ein Stil unbekannt ist
+        if weights: resolve_styles(self.db, self.config, weights, limit_mix=float(params.get("strength", 0.9)) > 0)      # frueh melden, wenn ein Stil unbekannt ist
         seconds = max(5.0, min(float(params.get("seconds", 30)), 1800.0))
         # Sehr hohe LoRA-Staerke drueckt den kleinen Stiladapter in die
         # Basisgewichte und erzeugt hörbare Artefakte.  0.6–1.1 ist der
