@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("generate", help="Musik erzeugen"); p.add_argument("--style", action="append", default=[], metavar="CREATOR[=GEWICHT]", help="mehrfach angeben zum Mischen")
     p.add_argument("--prompt", default=""); p.add_argument("--seconds", type=float, default=30); p.add_argument("--strength", type=float, default=1.0)
     p.add_argument("--seed", type=int); p.add_argument("--no-profile", action="store_true")
-    p.add_argument("--bpm", type=float, help="Zieltempo (sonst aus dem Stilprofil oder dem Prompt)"); p.add_argument("--no-structure", action="store_true", help="durchgehend erzeugen statt mit Intro/Build-up/Drop")
+    p.add_argument("--bpm", type=float, help="Zieltempo (sonst aus dem Stilprofil oder dem Prompt)"); p.add_argument("--variants", type=int, default=1, help="Anzahl Versionen mit unterschiedlichem Seed (1-4)"); p.add_argument("--no-structure", action="store_true", help="durchgehend erzeugen statt mit Intro/Build-up/Drop")
     args = parser.parse_args(argv)
     from . import logging_setup
     logging_setup.setup(); print(f"Logs: {logging_setup.LOG_DIR}  (musicai.log, errors.log, analysis.log)", flush=True)
@@ -71,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         for item in args.style:
             name, _, weight = item.partition("="); styles[find(name)["slug"]] = float(weight or 1)
         piece = app.create_piece({"styles": styles, "prompt": args.prompt, "seconds": args.seconds, "strength": args.strength, "seed": args.seed, "use_profile": not args.no_profile,
-                                  "bpm": args.bpm, "structure": not args.no_structure})
+                                  "bpm": args.bpm, "structure": not args.no_structure, "variants": args.variants})
         status = wait(app, piece["job"])
         print(json.dumps({"piece": piece["id"], "folder": str(app.config.tracks / str(piece["id"]))}))
         return 0 if status == "done" else 1

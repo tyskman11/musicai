@@ -258,3 +258,15 @@ def test_stretch_changes_length_not_pitch():
     spectrum = np.abs(np.fft.rfft(faster[SR // 2: SR // 2 + 16384] * np.hanning(16384)))
     assert abs(np.argmax(spectrum) * SR / 16384 - 440) < 8                                   # Tonhoehe bleibt
     with pytest.raises(ValueError): media.stretch(config, tone, SR, 3.0)
+
+
+def test_variants_create_separate_pieces_with_different_seeds(tmp_path):
+    import json
+    from musicai.app import App
+    app = App(Config({"paths": {"data": str(tmp_path / "d"), "input": str(tmp_path / "i"), "models": str(tmp_path / "m")}, "music": {"cache": str(tmp_path / "c")}}))
+    result = app.create_piece({"prompt": "hardstyle", "seconds": 30, "seed": 5, "variants": 3, "name": "Song"})
+    assert [p["name"] for p in result["pieces"]] == ["Song (Version 1)", "Song (Version 2)", "Song (Version 3)"] and result["id"] == result["pieces"][0]["id"]
+    seeds = [json.loads(app.db.one("SELECT params FROM pieces WHERE id=?", (p["id"],))["params"])["seed"] for p in result["pieces"]]
+    assert seeds == [5, 6, 7] and len({p["job"] for p in result["pieces"]}) == 3
+    assert len(app.create_piece({"variants": 99})["pieces"]) == 4                      # Obergrenze
+    single = app.create_piece({"name": "Solo"}); assert single["name"] == "Solo" and len(single["pieces"]) == 1

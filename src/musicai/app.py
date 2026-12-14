@@ -21,6 +21,7 @@ from .profile import get_profile, mix_profiles, normalize_weights
 from .train import adapter_dir, evaluate_adapter, train_creator
 
 log = logging.getLogger("musicai.app")
+MAX_VARIANTS = 4
 
 
 class App:
@@ -242,9 +243,15 @@ class App:
             clean["bpm"] = bpm
         if params.get("structure") is not None: clean["structure"] = bool(params["structure"])
         name = (params.get("name") or "").strip() or (", ".join(clean["styles"]) or "Stueck")[:60]
-        now = time.time(); pid = self.db.execute("INSERT INTO pieces(name,params,status,created,updated) VALUES(?,?,?,?,?)", (name, dumps(clean), "queued", now, now))
-        job = self.jobs.submit("render", f"Erzeugen: {name} ({seconds:.0f} s)", {"piece_id": pid})
-        return {"id": pid, "job": job, "name": name}
+        variants = max(1, min(int(params.get("variants") or 1), MAX_VARIANTS))      # wie bei Suno: mehrere Versionen desselben Auftrags mit anderem Seed
+        created = []
+        for i in range(variants):
+            take = {**clean, "seed": (clean["seed"] + i) % 2**31}
+            label = name if variants == 1 else f"{name} (Version {i + 1})"
+            now = time.time(); pid = self.db.execute("INSERT INTO pieces(name,params,status,created,updated) VALUES(?,?,?,?,?)", (label, dumps(take), "queued", now, now))
+            job = self.jobs.submit("render", f"Erzeugen: {label} ({seconds:.0f} s)", {"piece_id": pid})
+            created.append({"id": pid, "job": job, "name": label})
+        return {**created[0], "pieces": created}
 
     def pieces(self) -> list[dict]:
         return [{**p, "params": json.loads(p["params"])} for p in self.db.query("SELECT * FROM pieces ORDER BY id DESC")]

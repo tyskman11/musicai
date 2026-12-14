@@ -42,7 +42,8 @@ The change history is in [CHANGELOG.md](CHANGELOG.md). Diagnostic events are wri
 2. Run the resumable analysis job to calculate tempo, key, brightness, dynamics, onset density, bass share, and energy curves, then create a creator style profile.
 3. Record the rights basis and train the style. MusicAI fine-tunes a MusicGen decoder through a LoRA adapter and saves checkpoints after every epoch.
 4. Mix up to three styles with normalized weights (shares below 10 % are dropped), describe the desired result, optionally set a tempo, and generate audio. Tracks are planned in whole bars as sections (intro, build-up, drop, breakdown, outro), each with its own prompt and level curve, and joined through continuations that start and end on bar boundaries. The first segment is time-stretched to the target tempo when two measurements agree. After rendering, the job log reports tempo, dynamic range and energy variation so results can be compared with the source songs.
-5. Check a trained adapter with `python start.py evaluate <creator>` (or **Adapter prüfen**): it compares the loss on training clips with and without the adapter.
+5. Create up to four versions of one request at once (different seeds) and keep the best.
+6. Check a trained adapter with `python start.py evaluate <creator>` (or **Adapter prüfen**): it compares the loss on training clips with and without the adapter.
 
 CLI examples:
 
