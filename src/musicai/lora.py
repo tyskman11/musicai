@@ -93,6 +93,19 @@ def load_file(folder: Path) -> dict:
 
 
 @torch.no_grad()
+def load_into(root: nn.Module, data: dict) -> bool:
+    """Laedt gespeicherte Gewichte in bereits injizierte LoRA-Schichten (Training fortsetzen).
+    Passt Rang oder Schichtstruktur nicht exakt, wird nichts veraendert und False geliefert."""
+    mods = lora_modules(root); weights = data.get("weights", {})
+    if not mods or set(mods) != set(weights): return False
+    for name, m in mods.items():
+        if tuple(weights[name]["A"].shape) != tuple(m.A.shape) or tuple(weights[name]["B"].shape) != tuple(m.B.shape): return False
+    for name, m in mods.items():
+        m.A.copy_(weights[name]["A"].float()); m.B.copy_(weights[name]["B"].float())
+    return True
+
+
+@torch.no_grad()
 def merge(root: nn.Module, adapters: list[tuple[dict, float]], strength: float = 1.0) -> int:
     """Addiert gewichtete Adapter in die Basisgewichte (root = Modell OHNE injizierte LoRA-Schichten). Gewichte muessen vorher normiert sein.
     -> Anzahl veraenderter Schichten"""

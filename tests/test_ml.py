@@ -116,3 +116,14 @@ def test_attach_equals_merge(tmp_path):
         base = tiny_model()(input_ids=text.input_ids, attention_mask=text.attention_mask, labels=labels).logits
     assert torch.allclose(a, b, atol=1e-3), float((a - b).abs().max())
     assert not torch.allclose(a, base, atol=1e-3)
+
+
+def test_train_loop_resumes_from_given_epoch():
+    model = tiny_model()
+    pattern = torch.stack([(torch.arange(30) * (k + 1) + k) % 8 for k in range(4)])
+    codes = [pattern.clone() for _ in range(4)]; captions = ["clip"] * 4
+    lora.freeze(model); lora.inject(model.decoder, rank=4, alpha=8, dropout=0.0)
+    settings = {"epochs": 3, "batch_size": 1, "grad_accum": 1, "learning_rate": 1e-2, "fp16": False}
+    seen = []
+    result = train_loop(Ctx(), model, StubProcessor(), codes, captions, settings, "cpu", checkpoint=lambda step, loss, epoch: seen.append((step, epoch)), start_epoch=2)
+    assert result["steps"] == 12 and seen == [(12, 3)]      # nur die letzte Epoche laeuft; Schrittzaehler knuepft an Epoche 2 an

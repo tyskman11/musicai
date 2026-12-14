@@ -81,8 +81,9 @@ def load_cache(path: Path, key: str) -> tuple[list, list[str]] | None:
 
 
 def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], captions: list[str], settings: dict, device: str,
-               checkpoint: Any = None) -> dict:
-    """Trainiert die LoRA-Parameter des (bereits injizierten) Modells. codes: Liste von Tensoren (K, T)."""
+               checkpoint: Any = None, start_epoch: int = 0) -> dict:
+    """Trainiert die LoRA-Parameter des (bereits injizierten) Modells. codes: Liste von Tensoren (K, T).
+    start_epoch > 0 setzt nach einem Abbruch/Neustart fort: Epochen davor gelten als erledigt (die Gewichte muessen schon geladen sein)."""
     import torch
     from . import lora
     epochs, batch, accum = int(settings["epochs"]), int(settings["batch_size"]), int(settings["grad_accum"])
@@ -94,8 +95,13 @@ def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], ca
     pad = model.config.decoder.pad_token_id
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: min(1.0, (s + 1) / max(2, steps_total // 10)) * max(0.05, 1 - s / steps_total))
     model.train(); model.text_encoder.eval(); model.audio_encoder.eval()
-    started, losses, micro = time.monotonic(), [], 0
-    for epoch in range(epochs):
+    per_epoch = len(codes) // batch
+    start_epoch = max(0, min(int(start_epoch), epochs))
+    micro = start_epoch * per_epoch
+    step = step0 = micro // accum
+    for _ in range(step): scheduler.step()      # Lernraten-Verlauf dort fortsetzen, wo er stand (Adam-Momente starten neu)
+    started, losses = time.monotonic(), []
+    for epoch in range(start_epoch, epochs):
         order = list(range(len(codes))); random.Random(epoch).shuffle(order)
         for i in range(0, len(order) - batch + 1, batch):
             ctx.check()
@@ -109,12 +115,32 @@ def train_loop(ctx: JobContext, model: Any, processor: Any, codes: list[Any], ca
                 scaler.unscale_(optimizer); torch.nn.utils.clip_grad_norm_(params, 1.0)
                 scaler.step(optimizer); scaler.update(); scheduler.step(); optimizer.zero_grad(set_to_none=True); step += 1
                 recent = float(np.mean(losses[-accum * 4:]))
-                eta = (time.monotonic() - started) / step * (steps_total - step)
+                eta = (time.monotonic() - started) / max(1, step - step0) * (steps_total - step)
                 eta_minutes = max(0, round(eta / 60))
                 eta_text = f"{eta_minutes} min" if eta_minutes < 60 else f"{eta_minutes // 60} h {eta_minutes % 60} min"
                 ctx.progress(0.15 + 0.8 * min(step / steps_total, 1.0), f"Epoche {epoch + 1}/{epochs}  Schritt {step}/{steps_total}  Loss {recent:.3f}  ETA {eta_text}")
-        if checkpoint: checkpoint(step, float(np.mean(losses[-max(1, len(codes)):])))
+        if checkpoint: checkpoint(step, float(np.mean(losses[-max(1, len(codes)):])) if losses else 0.0, epoch + 1)
     return {"steps": step, "loss": float(np.mean(losses[-max(1, len(codes)):])) if losses else 0.0, "seconds": time.monotonic() - started}
+
+
+def resume_epoch(folder: Path, key: str, config: Config, settings: dict, model: Any, clips: int, ctx: JobContext) -> int:
+    """Epoche, ab der ein unterbrochenes Training weiterlaeuft (0 = von vorn). Nur wenn Checkpoint, Daten (cache_key),
+    Basismodell, Rang und Epochenzahl exakt zum aktuellen Lauf passen; die Gewichte werden dabei in die LoRA-Schichten geladen."""
+    from . import lora
+    meta_file = folder / "adapter.json"
+    if not (folder / "lora.pt").exists() or not meta_file.exists(): return 0
+    try: meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError): return 0
+    epoch = int(meta.get("epoch") or 0)
+    same = (meta.get("partial") is True and 0 < epoch < int(settings["epochs"]) and meta.get("cache_key") == key and meta.get("clips") == clips
+            and meta.get("base_model") == config.get("music", "base_model") and meta.get("rank") == settings["lora_rank"] and meta.get("epochs") == settings["epochs"])
+    if not same: return 0
+    try:
+        if not lora.load_into(model.decoder, lora.load_file(folder)): return 0
+    except Exception as error:  # noqa: BLE001 - beschaedigter Checkpoint: einfach neu trainieren
+        ctx.log(f"Checkpoint nicht lesbar ({error}) - Training beginnt von vorn.", logging.WARNING); return 0
+    ctx.log(f"Fortsetzung nach Epoche {epoch}/{settings['epochs']} aus dem gespeicherten Checkpoint (Optimizer-Momente starten neu).")
+    return epoch
 
 
 def train_creator(ctx: JobContext, db: Database, config: Config, creator_id: int) -> dict:
@@ -161,9 +187,10 @@ def train_creator(ctx: JobContext, db: Database, config: Config, creator_id: int
             ctx.log(f"Gradient-Checkpointing nicht verfuegbar: {error}", logging.WARNING)
     folder = adapter_dir(config, creator["slug"])
     meta = lambda extra=None: {"creator": creator["slug"], "base_model": config.get("music", "base_model"), "clips": len(codes), "epochs": settings["epochs"], "rank": settings["lora_rank"], **(extra or {})}
-    save_checkpoint = lambda step, loss: lora.save(model.decoder, folder, meta({"steps": step, "loss": loss, "partial": True}))
+    save_checkpoint = lambda step, loss, epoch: lora.save(model.decoder, folder, meta({"steps": step, "loss": loss, "partial": True, "epoch": epoch, "cache_key": key}))
+    start_epoch = resume_epoch(folder, key, config, settings, model, len(codes), ctx)
     try:
-        result = train_loop(ctx, model, processor, codes, captions, settings, device, checkpoint=save_checkpoint)
+        result = train_loop(ctx, model, processor, codes, captions, settings, device, checkpoint=save_checkpoint, start_epoch=start_epoch)
     except Cancelled:
         if folder.joinpath("lora.pt").exists(): ctx.log("Abgebrochen - der letzte Epochen-Stand bleibt gespeichert.")
         raise

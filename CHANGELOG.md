@@ -2,6 +2,13 @@
 
 Dieses Dokument erfasst Änderungen, die Verhalten, Daten oder Voraussetzungen des Projekts betreffen.
 
+## 0.2.20 – 14. Dezember 2026
+
+- Ein unterbrochenes Training (Neustart, Abbruch, Absturz) setzt nach der zuletzt gespeicherten Epoche fort statt bei Epoche 0. Der Checkpoint enthält nun Epoche und Datenschlüssel; fortgesetzt wird nur, wenn Trainingsdaten, Basismodell, LoRA-Rang und Epochenzahl exakt übereinstimmen. Die Adam-Momente starten neu, der Lernraten-Verlauf wird fortgesetzt.
+- Die ETA-Anzeige im Training rechnet bei einer Fortsetzung nur mit den tatsächlich in diesem Lauf berechneten Schritten.
+- Jobs-Ansicht: „Beendete löschen“ zeigt die Anzahl (z. B. „(3)“), ist ohne beendete Jobs deaktiviert und bestätigt das Löschen mit einer Meldung („3 beendete Jobs gelöscht.“).
+- Neue Tests (`tests/test_resume.py`, ein Fortsetzungstest in `tests/test_ml.py`).
+
 ## 0.2.19 – 14. Dezember 2026
 
 - Render-Jobs ohne gewählten Stil (Basismodell-Vergleich) brechen nicht mehr mit „Mindestens ein Stil braucht ein Gewicht > 0“ ab, sondern erzeugen mit dem Basismodell und der Beschreibung.

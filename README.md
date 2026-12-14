@@ -64,7 +64,8 @@ python start.py generate --style alice=70 --style bob=30 --prompt "soft piano" -
 
 ## Limits
 
-- `musicgen-small` produces mono 32 kHz music and is best treated as a sketching model; it does not generate lyric vocals.
+- MusicGen produces mono 32 kHz music and does not generate lyric vocals. `musicgen-small` is best treated as a sketching model; the shipped `config.yaml` selects `musicgen-large`, which needs 4-bit quantisation (`bitsandbytes`) on a 6 GB GPU.
+- An interrupted training resumes after the last completed epoch when data, base model, rank and epoch count are unchanged.
 - A 6 GB GPU is generally not sufficient for practical `medium` or `large` model training.
 - Small training sets mainly teach timbre, instrumentation, and tempo/key tendencies rather than complete song structure.
 - Feature extraction is an estimate and may be less reliable for ambient music, dense mixes, or frequent meter changes.
