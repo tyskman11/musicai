@@ -18,6 +18,9 @@ Dieses Dokument erfasst Änderungen, die Verhalten, Daten oder Voraussetzungen d
 - Hinweis zur Geschwindigkeit: Auf der NAS-CPU braucht `musicgen-large` laut Job-Logs rund 4–17 Minuten pro Sekunde Audio (30 s: 1 h 53 min bis 5 h 44 min; 8 s: 2 h 17 min). Das Job-Log warnt jetzt, wenn keine GPU gefunden wird.
 - Neue Tests: `tests/test_structure.py` (Planung, Takt-Raster, Pegelverlauf, Mastering, abschnittsweise Erzeugung mit Modell-Ersatz, Mix-Grenzen).
 
+### ComfyUI entfernt (0.3.0)
+- Render-Jobs warten nicht mehr auf ComfyUI; MusicAI braucht es nicht mehr. Die Einstellungen `generation.wait_for_comfy` und `generation.comfy_*` sind entfallen. Ein neben dem Rendern laufendes GPU-/RAM-Programm (etwa LTX-2) wird nicht mehr abgewartet.
+
 ### Training-Fehler gefunden (0.3.0)
 - **Ursache der schlechten Adapter:** MusicGen-large hat `dropout=0.1`. Im Trainingsmodus lag der Loss des *unveränderten* Basismodells bei 8,79 (Zufall: 7,62), im Auswertungsmodus bei 4,23. Die Adapter lernten, dieses Rauschen auszugleichen, und verschlechterten das Modell (Stärke 0,1: 5,14; ab 0,25: ~7,3). Alle bisherigen Adapter sind dadurch unbrauchbar und müssen neu trainiert werden.
 - **Behoben:** `train.disable_dropout` schaltet Dropout/Layerdrop des Basismodells beim Training ab; eine Warnung erscheint, wenn der erste Loss über 7 liegt. Der Adapter-Check misst zusätzlich das Basismodell im Trainingsmodus.

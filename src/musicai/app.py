@@ -41,7 +41,7 @@ class App:
         # Ein laufender Job hat beim Prozessende keinen aktiven Worker mehr.
         # JobManager.resume() stellt ihn kontrolliert wieder in die Queue. Ihn
         # vorher als "interrupted" zu markieren würde genau dieses Fortsetzen
-        # verhindern und ließe etwa wartende ComfyUI-Renderjobs hängen.
+        # verhindern und ließe etwa wartende Renderjobs hängen.
         pipeline.sync_inbox(self.db, self.config)
         self.jobs.resume()
 

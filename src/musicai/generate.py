@@ -6,8 +6,6 @@ import logging
 import math
 import re
 import time
-import urllib.error
-import urllib.request
 from typing import Any, Callable
 
 import numpy as np
@@ -22,45 +20,6 @@ from .train import adapter_dir
 
 glog = logging.getLogger("musicai.generation")
 MAX_STYLES, MIN_SHARE = 3, 0.10
-
-
-def wait_for_comfy(ctx: JobContext, config: Config) -> None:
-    """Wartet abbrechbar auf den lokalen ComfyUI-Dienst vor der Erzeugung.
-
-    Die Warteschlange bleibt absichtlich offen statt einen Render-Job bei einem
-    gerade startenden ComfyUI fehlschlagen zu lassen. Der sichtbare Jobstatus
-    sagt dabei genau, worauf gewartet wird; über "Abbrechen" kann der Nutzer
-    jederzeit aussteigen.
-    """
-    if not bool(config.get("generation", "wait_for_comfy", True)):
-        return
-    url = str(config.get("generation", "comfy_url", "http://127.0.0.1:8189/system_stats")).strip()
-    comfy_path = config.path("generation", "comfy_path", None)
-    retry = max(2.0, min(float(config.get("generation", "comfy_retry_seconds", 10)), 60.0))
-    # Only the individual HTTP request is bounded. The job keeps retrying
-    # until ComfyUI responds or the user cancels it.
-    probe_timeout = max(1.0, float(config.get("generation", "comfy_probe_timeout_seconds", 60)))
-    first, last_report = True, 0.0
-    if comfy_path and not comfy_path.is_dir():
-        ctx.log(f"Der konfigurierte lokale ComfyUI-Ordner fehlt: {comfy_path}. Warte trotzdem auf den Dienst unter {url}.", logging.WARNING)
-    while True:
-        ctx.check()
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": "MusicAI/Comfy-Wait"})
-            with urllib.request.urlopen(request, timeout=probe_timeout) as response:
-                if 200 <= getattr(response, "status", 200) < 300:
-                    ctx.check()
-                    ctx.log("ComfyUI ist bereit – Erzeugung wird gestartet.")
-                    return
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
-            now = time.monotonic()
-            if first or now - last_report >= 60:
-                ctx.progress(0.01, f"Warte auf ComfyUI unter {url} ({type(error).__name__}); erneuter Versuch in {retry:.0f} s …")
-                last_report = now
-        first = False
-        # Event.wait statt sleep: ein Abbruch reagiert unmittelbar.
-        if ctx.cancel_event.wait(retry):
-            ctx.check()
 
 
 def resolve_styles(db: Database, config: Config, weights: dict[str, float], limit_mix: bool = True) -> dict:
@@ -311,7 +270,6 @@ def render_piece(ctx: JobContext, db: Database, config: Config, piece_id: int) -
         ctx.log(f"Seed: {params.get('seed')} · Stil-Stärke: {params.get('strength', 1.0)} · Tempo: {target_bpm or 'frei'} BPM · Aufbau: " +
                 (" → ".join(f"{sec.name} ({sec.bars})" for sec in sections) if use_structure else "durchgehend"))
         make_prompt = lambda sec: build_prompt(user_prompt, styles["profile"], use_profile, sec.prompt, target_bpm)
-        wait_for_comfy(ctx, config)
         device = pick_device(config)
         ctx.log(f"MusicGen lädt auf {device.upper()}.")
         if device == "cpu": ctx.log("Keine GPU: die Erzeugung dauert auf der CPU mit musicgen-large mehrere Minuten pro Sekunde Audio. Eine NVIDIA-GPU (4-Bit) ist deutlich schneller.", logging.WARNING)

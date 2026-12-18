@@ -34,10 +34,6 @@ training:                      # LoRA-Feintuning des MusicGen-Decoders je Creato
   dominant_tempo_only: true   # verhindert, dass abweichende Nebenstile den Creator-Adapter verwässern
 
 generation:
-  wait_for_comfy: true         # Render-Jobs warten abbrechbar, bis ComfyUI lokal bereit ist
-  comfy_path: "../ComfyUI"  # Nachbarordner auf der NAS (projektrelativ, gilt unter Windows und Linux); wird nicht automatisch gestartet
-  comfy_url: "http://127.0.0.1:8189/system_stats"
-  comfy_retry_seconds: 10
   structure: true              # Songaufbau: Intro, Build-up, Drop, Breakdown, Outro mit eigenem Prompt und Pegelverlauf je Abschnitt (false = durchgehend)
   tempo_correction: true       # erstes Segment per Zeitdehnung (max. +-15 %) auf das Zieltempo bringen, wenn zwei Messungen uebereinstimmen
   max_seconds: 30              # MusicGen-Kontext; laengere Stuecke werden aus Fortsetzungen zusammengesetzt
